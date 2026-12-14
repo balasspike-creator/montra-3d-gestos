@@ -40,6 +40,10 @@ body {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  overscroll-behavior: none;
+  touch-action: none;
 }
 
 .mono {
@@ -64,6 +68,8 @@ body {
   z-index: 1;
   cursor: grab;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .scene-container:active {
@@ -74,6 +80,21 @@ body {
   display: block;
   width: 100%;
   height: 100%;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.arcade-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 3;
+  pointer-events: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .stage-vignette {
@@ -356,6 +377,227 @@ body {
   width: 0%;
   background: var(--pinch);
   transition: width 0.08s linear;
+}
+
+.arcade-hud {
+  position: absolute;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px 10px 22px;
+  border-radius: var(--radius-pill);
+  background: rgba(10, 14, 22, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(22px);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.42);
+  max-width: calc(100vw - 24px);
+}
+
+.arcade-score-block,
+.arcade-stat-compact {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.05;
+}
+
+.arcade-score-big {
+  font-size: clamp(1.35rem, 3vw, 1.8rem);
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: -0.02em;
+}
+
+.arcade-combo-pill {
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  font-size: clamp(1rem, 2.4vw, 1.25rem);
+  font-weight: 700;
+  color: #67e8f9;
+  background: rgba(34, 211, 238, 0.14);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  transition: transform 0.14s ease, color 0.25s ease, background-color 0.25s ease, border-color 0.25s ease;
+}
+
+.arcade-combo-pill.is-pop {
+  transform: scale(1.22);
+}
+
+.arcade-combo-pill.fever-1 {
+  color: #fde047;
+  background: rgba(251, 191, 36, 0.2);
+  border-color: rgba(251, 191, 36, 0.55);
+  box-shadow: 0 0 18px rgba(251, 191, 36, 0.35);
+}
+
+.arcade-combo-pill.fever-2 {
+  color: #ffe4e6;
+  background: rgba(236, 72, 153, 0.28);
+  border-color: rgba(244, 114, 182, 0.72);
+  box-shadow: 0 0 24px rgba(236, 72, 153, 0.52);
+}
+
+.arcade-divider {
+  width: 1px;
+  height: 28px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.arcade-time {
+  font-size: clamp(1rem, 2.2vw, 1.2rem);
+  color: var(--text-primary);
+}
+
+.arcade-time.is-low {
+  color: #f87171;
+  animation: pulseLowTime 0.75s ease-in-out infinite alternate;
+}
+
+@keyframes pulseLowTime {
+  from { opacity: 1; }
+  to { opacity: 0.55; }
+}
+
+.arcade-lives {
+  font-size: 1.05rem;
+  color: #f87171 !important;
+  letter-spacing: 0.1em;
+}
+
+.arcade-exit-btn {
+  padding: 7px 13px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+
+.arcade-exit-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* Limpeza total do HUD durante o Modo Jogo */
+.app-shell.is-arcade .hud-top,
+.app-shell.is-arcade .hud-bottom,
+.app-shell.is-arcade .challenge-hud {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition: opacity 0.2s ease;
+}
+
+/* Câmara reduzida a um pequeno círculo discreto num canto inferior durante o Modo Jogo */
+.app-shell.is-arcade .preview-card {
+  bottom: 20px;
+  right: 20px;
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.26);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+}
+
+.app-shell.is-arcade .preview-card[data-active='false'] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.app-shell.is-arcade .preview-header,
+.app-shell.is-arcade .preview-metrics {
+  display: none;
+}
+
+.app-shell.is-arcade .preview-viewport {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 1 / 1;
+}
+
+/* Brilho periférico do "Modo Febre" e Câmara Lenta (Cristal de Gelo) */
+.app-shell[data-fever='1'] .stage-vignette {
+  box-shadow: inset 0 0 120px rgba(251, 191, 36, 0.22);
+}
+
+.app-shell[data-fever='2'] .stage-vignette {
+  box-shadow: inset 0 0 150px rgba(236, 72, 153, 0.32);
+}
+
+.app-shell[data-slowmo='true'] .stage-vignette {
+  box-shadow: inset 0 0 150px rgba(56, 189, 248, 0.38);
+}
+
+.fever-banner {
+  position: absolute;
+  top: 26%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(0.75);
+  z-index: 22;
+  pointer-events: none;
+  opacity: 0;
+  font-size: clamp(1.6rem, 5vw, 3rem);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-align: center;
+}
+
+.fever-banner.is-show-1 {
+  color: #fde047;
+  text-shadow: 0 0 28px rgba(251, 191, 36, 0.85), 0 4px 16px rgba(0, 0, 0, 0.6);
+  animation: feverBannerPop 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.fever-banner.is-show-2 {
+  color: #ff79c6;
+  text-shadow: 0 0 32px rgba(236, 72, 153, 0.92), 0 4px 18px rgba(0, 0, 0, 0.65);
+  animation: feverBannerPop 0.95s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes feverBannerPop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.65);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.08);
+  }
+  72% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -58%) scale(1.12);
+  }
+}
+
+@media (max-width: 600px) {
+  .arcade-hud {
+    gap: 11px;
+    padding: 8px 12px 8px 16px;
+  }
+
+  .arcade-divider {
+    display: none;
+  }
+
+  .app-shell.is-arcade .preview-card {
+    width: 78px;
+    height: 78px;
+    bottom: 16px;
+    right: 16px;
+  }
 }
 
 /* ---------- Corner Camera Preview ---------- */
@@ -960,6 +1202,98 @@ body {
   line-height: 1;
   cursor: pointer;
   padding: 0 2px;
+}
+
+/* ---------- Air Pointer (rato no ar pelo indicador) ---------- */
+.air-cursor {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 40px;
+  height: 40px;
+  margin-left: -20px;
+  margin-top: -20px;
+  z-index: 9999;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(-100px, -100px, 0);
+  will-change: transform, opacity;
+  transition: opacity 0.14s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.air-cursor.is-visible {
+  opacity: 1;
+}
+
+.air-cursor-ring {
+  position: absolute;
+  inset: 0;
+  transform: rotate(-90deg);
+}
+
+.air-ring-bg {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.22);
+  stroke-width: 2.5;
+}
+
+.air-ring-progress {
+  fill: none;
+  stroke: var(--pinch);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.air-cursor-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.9), 0 0 4px rgba(0, 0, 0, 0.7);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.air-cursor.is-hovering .air-cursor-dot {
+  background: var(--pinch);
+  transform: scale(1.25);
+  box-shadow: 0 0 14px var(--pinch);
+}
+
+.air-cursor.is-clicking .air-cursor-dot {
+  transform: scale(1.85);
+  background: #ffffff;
+}
+
+button.air-hover {
+  outline: 2px solid var(--pinch) !important;
+  outline-offset: 2px;
+  transform: scale(1.04);
+  box-shadow: 0 0 22px rgba(62, 226, 168, 0.35) !important;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, outline-color 0.12s ease;
+}
+
+.gameover-hand-hint {
+  margin: 14px 0 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(62, 226, 168, 0.08);
+  border: 1px solid rgba(62, 226, 168, 0.25);
+  color: #a7f3d0;
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
+
+.gameover-actions {
+  gap: 14px;
+}
+
+.btn-hand-target {
+  min-height: 54px;
+  font-size: 1rem;
+  padding: 15px 24px;
 }
 
 /* ---------- Responsive ---------- */

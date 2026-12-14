@@ -40,7 +40,7 @@ export const SHOWCASE_ITEMS: readonly ShowcaseItemMeta[] = [
 interface ExplodePart {
   object: THREE.Object3D;
   restPos: THREE.Vector3;
-  explodeOffset: THREE.Vector3;
+  explodePos: THREE.Vector3;
 }
 
 interface ShowcaseEntry {
@@ -141,13 +141,24 @@ export class Showcase3D {
   private readonly resizeObserver: ResizeObserver;
 
   private readonly entries: ShowcaseEntry[] = [];
+  private readonly hemiLight: THREE.HemisphereLight;
   private readonly rimLight: THREE.DirectionalLight;
   private readonly underGlowLight: THREE.PointLight;
   private readonly stageRingMaterial: THREE.MeshBasicMaterial;
   private readonly stageOuterRingMaterial: THREE.MeshBasicMaterial;
   private readonly dustPoints: THREE.Points;
+  private readonly dustMaterial: THREE.PointsMaterial;
   private readonly targetAccentColor = new THREE.Color(SHOWCASE_ITEMS[0].accentHex);
   private readonly currentAccentColor = new THREE.Color(SHOWCASE_ITEMS[0].accentHex);
+  private readonly hemiBaseColor = new THREE.Color(0xd8e6ff);
+  private readonly hemiFeverGold = new THREE.Color(0xffe09c);
+  private readonly hemiFeverMagenta = new THREE.Color(0xffb2da);
+  private readonly targetHemiColor = new THREE.Color(0xd8e6ff);
+  private readonly targetDustColor = new THREE.Color(0xdbe6ff);
+  private crystalTransmissionMat: THREE.MeshPhysicalMaterial | null = null;
+  private showcaseVisible = true;
+  private targetFeverLevel = 0;
+  private currentFeverLevel = 0;
 
   private activeIndex = 0;
   private elapsed = 0;
@@ -188,7 +199,8 @@ export class Showcase3D {
       alpha: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // Limitar devicePixelRatio a 1.5 para manter nitidez e poupar GPU no telemóvel
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(width, height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
@@ -202,8 +214,8 @@ export class Showcase3D {
     this.scene.environment = this.environmentRT.texture;
 
     // Sistema de luzes de estúdio
-    const hemiLight = new THREE.HemisphereLight(0xd8e6ff, 0x10131d, 0.85);
-    this.scene.add(hemiLight);
+    this.hemiLight = new THREE.HemisphereLight(0xd8e6ff, 0x10131d, 0.85);
+    this.scene.add(this.hemiLight);
 
     const keyLight = new THREE.DirectionalLight(0xfff4e6, 2.4);
     keyLight.position.set(4.5, 6, 5.5);
@@ -275,6 +287,7 @@ export class Showcase3D {
 
     // Partículas subtis em suspensão
     this.dustPoints = this.createAmbientDust();
+    this.dustMaterial = this.dustPoints.material as THREE.PointsMaterial;
     this.scene.add(this.dustPoints);
 
     // Indicador visual do Modo Desafio (alvo de alinhamento)
@@ -326,7 +339,7 @@ export class Showcase3D {
         explodeParts.push({
           object: child,
           restPos: child.position.clone(),
-          explodeOffset: dir,
+          explodePos: child.position.clone().add(dir),
         });
       });
 
@@ -502,6 +515,7 @@ export class Showcase3D {
       clearcoatRoughness: 0.06,
       flatShading: true,
     });
+    this.crystalTransmissionMat = glassMat;
 
     const coreMat = new THREE.MeshStandardMaterial({
       color: 0x7ef2ff,
@@ -637,6 +651,50 @@ export class Showcase3D {
 
     root.add(satGroup);
     return { root, innerSpinGroup: pearlGroup, secondarySpinGroup: satGroup };
+  }
+
+  public getScene(): THREE.Scene {
+    return this.scene;
+  }
+
+  public getCamera(): THREE.PerspectiveCamera {
+    return this.camera;
+  }
+
+  public setShowcaseVisible(visible: boolean): void {
+    this.showcaseVisible = visible;
+    for (let i = 0; i < this.entries.length; i++) {
+      this.entries[i].root.visible = visible && i === this.activeIndex;
+    }
+    // Desligar explicitamente o transmission no Modo Jogo para evitar 2 render passes por frame
+    if (this.crystalTransmissionMat) {
+      this.crystalTransmissionMat.transmission = visible ? 0.78 : 0;
+    }
+    if (!visible) {
+      this.setFeverLevel(0);
+    }
+  }
+
+  /**
+   * Ajusta o ambiente vivo ("Modo Febre"): 0 = normal, 1 = dourado (×4), 2 = magenta/fogo (×6+).
+   */
+  public setFeverLevel(level: 0 | 1 | 2): void {
+    this.targetFeverLevel = level;
+    if (level === 0) {
+      this.targetAccentColor.set(
+        this.showcaseVisible ? this.entries[this.activeIndex].meta.accentHex : '#57d7e8',
+      );
+      this.targetHemiColor.copy(this.hemiBaseColor);
+      this.targetDustColor.setHex(0xdbe6ff);
+    } else if (level === 1) {
+      this.targetAccentColor.setHex(0xfbbf24);
+      this.targetHemiColor.copy(this.hemiFeverGold);
+      this.targetDustColor.setHex(0xfde68a);
+    } else {
+      this.targetAccentColor.setHex(0xff3b9a);
+      this.targetHemiColor.copy(this.hemiFeverMagenta);
+      this.targetDustColor.setHex(0xff79c6);
+    }
   }
 
   public get currentIndex(): number {
@@ -789,63 +847,77 @@ export class Showcase3D {
       slideLerpAlpha,
     );
 
-    // Suavização da cor de destaque na luz de recorte e no palco
+    // Suavização da cor de destaque e do ambiente "Modo Febre"
+    this.currentFeverLevel = THREE.MathUtils.lerp(
+      this.currentFeverLevel,
+      this.targetFeverLevel,
+      colorLerpAlpha,
+    );
     this.currentAccentColor.lerp(this.targetAccentColor, colorLerpAlpha);
+    this.hemiLight.color.lerp(this.targetHemiColor, colorLerpAlpha);
+    this.dustMaterial.color.lerp(this.targetDustColor, colorLerpAlpha);
     this.rimLight.color.copy(this.currentAccentColor);
     this.underGlowLight.color.copy(this.currentAccentColor);
     this.stageRingMaterial.color.copy(this.currentAccentColor);
+    this.rimLight.intensity = 2.8 + this.currentFeverLevel * 1.1;
+    this.underGlowLight.intensity = 6.5 + this.currentFeverLevel * 3.0;
+    this.stageRingMaterial.opacity = 0.62 + this.currentFeverLevel * 0.16;
 
-    // Rotação ambiente suave quando o utilizador não está a rodar há mais de 1.4s
-    const active = this.entries[this.activeIndex];
-    if (active && !this.isUserInteracting && this.elapsed - this.lastUserInteractionAt > 1.4) {
-      active.targetRotY += 0.28 * dt;
-    }
-
-    for (let i = 0; i < this.entries.length; i++) {
-      const entry = this.entries[i];
-
-      // Interpolação linear (lerp) para eliminar tremores na rotação e transições
-      entry.currentRotX = THREE.MathUtils.lerp(entry.currentRotX, entry.targetRotX, rotLerpAlpha);
-      entry.currentRotY = THREE.MathUtils.lerp(entry.currentRotY, entry.targetRotY, rotLerpAlpha);
-      entry.currentX = THREE.MathUtils.lerp(entry.currentX, entry.targetX, slideLerpAlpha);
-      entry.currentScale = THREE.MathUtils.lerp(
-        entry.currentScale,
-        entry.targetScale,
-        slideLerpAlpha,
-      );
-
-      entry.root.rotation.x = entry.currentRotX;
-      entry.root.rotation.y = entry.currentRotY;
-      entry.root.position.x = entry.currentX;
-      entry.root.position.y = 0.08 + Math.sin(this.elapsed * 1.45 + i * 1.7) * 0.075;
-      entry.root.scale.setScalar(entry.currentScale);
-
-      // Ocultar objetos já fora do ecrã para poupar GPU
-      if (i !== this.activeIndex && Math.abs(entry.currentX) > Showcase3D.OFFSCREEN_OFFSET_X * 0.94) {
-        entry.root.visible = false;
+    if (this.showcaseVisible) {
+      // Rotação ambiente suave quando o utilizador não está a rodar há mais de 1.4s
+      const active = this.entries[this.activeIndex];
+      if (active && !this.isUserInteracting && this.elapsed - this.lastUserInteractionAt > 1.4) {
+        active.targetRotY += 0.28 * dt;
       }
 
-      // Aplicar vista explodida nas sub-peças
-      for (const part of entry.explodeParts) {
-        part.object.position.lerpVectors(
-          part.restPos,
-          part.restPos.clone().add(part.explodeOffset),
-          this.currentExplode,
+      for (let i = 0; i < this.entries.length; i++) {
+        const entry = this.entries[i];
+
+        // Interpolação linear (lerp) para eliminar tremores na rotação e transições
+        entry.currentRotX = THREE.MathUtils.lerp(entry.currentRotX, entry.targetRotX, rotLerpAlpha);
+        entry.currentRotY = THREE.MathUtils.lerp(entry.currentRotY, entry.targetRotY, rotLerpAlpha);
+        entry.currentX = THREE.MathUtils.lerp(entry.currentX, entry.targetX, slideLerpAlpha);
+        entry.currentScale = THREE.MathUtils.lerp(
+          entry.currentScale,
+          entry.targetScale,
+          slideLerpAlpha,
         );
-      }
 
-      // Micro-animações internas distintas por escultura
-      if (entry.innerSpinGroup) {
-        entry.innerSpinGroup.rotation.y += (0.55 + i * 0.1) * dt;
-        entry.innerSpinGroup.rotation.x += 0.24 * dt;
-      }
-      if (entry.secondarySpinGroup) {
-        entry.secondarySpinGroup.rotation.y -= (0.34 - i * 0.05) * dt;
-        entry.secondarySpinGroup.rotation.z += 0.12 * dt;
+        entry.root.rotation.x = entry.currentRotX;
+        entry.root.rotation.y = entry.currentRotY;
+        entry.root.position.x = entry.currentX;
+        entry.root.position.y = 0.08 + Math.sin(this.elapsed * 1.45 + i * 1.7) * 0.075;
+        entry.root.scale.setScalar(entry.currentScale);
+
+        // Ocultar objetos já fora do ecrã para poupar GPU
+        if (i !== this.activeIndex && Math.abs(entry.currentX) > Showcase3D.OFFSCREEN_OFFSET_X * 0.94) {
+          entry.root.visible = false;
+        }
+
+        // Aplicar vista explodida nas sub-peças (zero alocações por frame)
+        for (const part of entry.explodeParts) {
+          part.object.position.lerpVectors(part.restPos, part.explodePos, this.currentExplode);
+        }
+
+        // Micro-animações internas distintas por escultura
+        if (entry.innerSpinGroup) {
+          entry.innerSpinGroup.rotation.y += (0.55 + i * 0.1) * dt;
+          entry.innerSpinGroup.rotation.x += 0.24 * dt;
+        }
+        if (entry.secondarySpinGroup) {
+          entry.secondarySpinGroup.rotation.y -= (0.34 - i * 0.05) * dt;
+          entry.secondarySpinGroup.rotation.z += 0.12 * dt;
+        }
       }
     }
 
-    this.dustPoints.rotation.y += 0.03 * dt;
+    // Acelerar partículas em suspensão no Modo Febre
+    const dustSpeed = 1 + this.currentFeverLevel * 2.4;
+    this.dustPoints.rotation.y += 0.03 * dustSpeed * dt;
+    this.dustPoints.position.y = Math.sin(this.elapsed * (0.4 + this.currentFeverLevel * 0.8)) * (0.06 + this.currentFeverLevel * 0.12);
+    this.dustMaterial.size = 0.032 + this.currentFeverLevel * 0.018;
+    this.dustMaterial.opacity = 0.32 + this.currentFeverLevel * 0.24;
+
     this.renderer.render(this.scene, this.camera);
   }
 

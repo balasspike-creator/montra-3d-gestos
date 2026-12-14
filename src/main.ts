@@ -1,5 +1,8 @@
+import { AirPointer } from './air-pointer';
+import { ArcadeGame, type ArcadeStats, type FeverLevel } from './arcade-game';
 import { DEFAULT_GESTURE_CONFIG, GestureDetector, type SwipeDirection } from './gestures';
 import { HandTracker, HandTrackerError, type CameraErrorInfo } from './hand-tracker';
+import { OneEuroFilter2D } from './one-euro-filter';
 import { SHOWCASE_ITEMS, Showcase3D, type ShowcaseItemMeta } from './showcase-3d';
 import { SoundEngine } from './sound';
 import './style.css';
@@ -14,7 +17,9 @@ function getElement<T extends Element>(id: string): T {
   return el as unknown as T;
 }
 
+const appShell = getElement<HTMLDivElement>('app');
 const sceneContainer = getElement<HTMLDivElement>('scene-container');
+const arcadeCanvas = getElement<HTMLCanvasElement>('arcade-canvas');
 const cameraVideo = getElement<HTMLVideoElement>('camera-video');
 const landmarkCanvas = getElement<HTMLCanvasElement>('landmark-canvas');
 
@@ -40,6 +45,24 @@ const cooldownWrap = getElement<HTMLDivElement>('cooldown-wrap');
 const cooldownFill = getElement<HTMLDivElement>('cooldown-fill');
 const hintPinch = getElement<HTMLDivElement>('hint-pinch');
 const hintSwipe = getElement<HTMLDivElement>('hint-swipe');
+
+const btnArcade = getElement<HTMLButtonElement>('btn-arcade');
+const arcadeHud = getElement<HTMLDivElement>('arcade-hud');
+const arcadeScoreEl = getElement<HTMLElement>('arcade-score');
+const arcadeComboPillEl = getElement<HTMLDivElement>('arcade-combo-pill');
+const arcadeComboEl = getElement<HTMLElement>('arcade-combo');
+const arcadeLivesEl = getElement<HTMLElement>('arcade-lives');
+const arcadeTimeEl = getElement<HTMLElement>('arcade-time');
+const arcadeBestEl = getElement<HTMLElement>('arcade-best');
+const feverBannerEl = getElement<HTMLDivElement>('fever-banner');
+const btnArcadeTopExit = getElement<HTMLButtonElement>('btn-arcade-top-exit');
+const arcadeGameOverEl = getElement<HTMLDivElement>('arcade-gameover');
+const gameoverScoreEl = getElement<HTMLElement>('gameover-score');
+const gameoverSlicedEl = getElement<HTMLElement>('gameover-sliced');
+const gameoverComboEl = getElement<HTMLElement>('gameover-combo');
+const gameoverBestEl = getElement<HTMLElement>('gameover-best');
+const btnArcadeRetry = getElement<HTMLButtonElement>('btn-arcade-retry');
+const btnArcadeExit = getElement<HTMLButtonElement>('btn-arcade-exit');
 
 const btnExplode = getElement<HTMLButtonElement>('btn-explode');
 const btnChallenge = getElement<HTMLButtonElement>('btn-challenge');
@@ -77,6 +100,8 @@ const btnContinueManual = getElement<HTMLButtonElement>('btn-continue-manual');
 const toastEl = getElement<HTMLDivElement>('toast');
 const toastMessageEl = getElement<HTMLSpanElement>('toast-message');
 const toastCloseBtn = getElement<HTMLButtonElement>('toast-close');
+const airCursorEl = getElement<HTMLDivElement>('air-cursor');
+const airCursorProgressEl = getElement<SVGCircleElement>('air-cursor-progress');
 
 // Configurar marcador visual do limiar de pinça (escala 0..0.18)
 const PINCH_GAUGE_MAX = 0.18;
@@ -89,6 +114,87 @@ pinchThresholdMark.style.left = `${thresholdPct.toFixed(1)}%`;
 const showcase = new Showcase3D(sceneContainer);
 const gestureDetector = new GestureDetector();
 const sound = new SoundEngine();
+const airPointer = new AirPointer(airCursorEl, airCursorProgressEl, {
+  dwellDurationMs: 5000,
+  clickCooldownMs: 650,
+  hitTestIntervalMs: 32,
+  onButtonClick: () => {
+    sound.playClick();
+  },
+});
+// One Euro Filter para mão firme parada e resposta instantânea em cortes rápidos
+const bladeFilter = new OneEuroFilter2D(1.5, 3.2, 1.0);
+let handBladeVisible = false;
+let rawHandTipX = 0.5;
+let rawHandTipY = 0.5;
+let lastRenderedCombo = 1;
+let lastRenderedScore = -1;
+let lastRenderedLives = -1;
+let lastRenderedTime = -1;
+let lastRenderedBest = -1;
+let comboPopTimer: number | null = null;
+
+let lastRenderedFever: FeverLevel = 0;
+let lastRenderedSlowMo = false;
+
+function triggerFeverBanner(level: 1 | 2): void {
+  feverBannerEl.classList.remove('is-show-1', 'is-show-2');
+  feverBannerEl.textContent = level === 2 ? 'SOBRECARGA!' : 'FEBRE DOURADA!';
+  void feverBannerEl.offsetWidth;
+  feverBannerEl.classList.add(level === 2 ? 'is-show-2' : 'is-show-1');
+}
+
+function applyFeverUI(level: FeverLevel): void {
+  if (level > lastRenderedFever && (level === 1 || level === 2)) {
+    sound.playFever(level);
+    triggerFeverBanner(level);
+  }
+  lastRenderedFever = level;
+  appShell.dataset.fever = String(level);
+  arcadeComboPillEl.classList.toggle('fever-1', level === 1);
+  arcadeComboPillEl.classList.toggle('fever-2', level === 2);
+  showcase.setFeverLevel(level);
+}
+
+const arcade = new ArcadeGame(showcase.getScene(), showcase.getCamera(), arcadeCanvas, {
+  onSlice: (kind, _points, combo) => {
+    if (kind === 'gold') {
+      sound.playBonus();
+    } else {
+      sound.playSlice(combo);
+    }
+  },
+  onBomb: () => {
+    sound.playBomb();
+  },
+  onIceSlowMo: () => {
+    sound.playIceSlowMo();
+  },
+  onHeartHeal: () => {
+    sound.playHeartHeal();
+  },
+  onBossHit: (remainingHp) => {
+    sound.playBossHit(remainingHp);
+  },
+  onBossBreak: () => {
+    sound.playBossBreak();
+  },
+  onFeverChange: (level) => {
+    applyFeverUI(level);
+  },
+  onGameOver: (stats) => {
+    sound.playGameOver();
+    applyFeverUI(0);
+    appShell.dataset.slowmo = 'false';
+    // Pequena pausa (500ms) para o movimento do último corte não clicar sozinho num botão
+    airPointer.pauseFor(500, performance.now());
+    gameoverScoreEl.textContent = String(stats.score);
+    gameoverSlicedEl.textContent = String(stats.slicedCount);
+    gameoverComboEl.textContent = `×${stats.maxCombo}`;
+    gameoverBestEl.textContent = String(stats.bestScore);
+    arcadeGameOverEl.classList.remove('is-hidden');
+  },
+});
 const handTracker = new HandTracker(cameraVideo, landmarkCanvas, {
   onStreamEnded: () => {
     if (mode === 'active') {
@@ -108,6 +214,34 @@ let isDragging = false;
 let lastPointerX = 0;
 let lastPointerY = 0;
 let activeTouchPinchDist: number | null = null;
+let screenWakeLock: WakeLockSentinel | null = null;
+
+async function requestWakeLock(): Promise<void> {
+  try {
+    if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+    if (screenWakeLock && !screenWakeLock.released) return;
+    screenWakeLock = await navigator.wakeLock.request('screen');
+    screenWakeLock.addEventListener('release', () => {
+      screenWakeLock = null;
+    });
+  } catch {
+    // Ignorar se o browser ou o modo de poupança de bateria recusar Wake Lock
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    void requestWakeLock();
+  }
+});
+
+window.addEventListener(
+  'pointerdown',
+  () => {
+    void requestWakeLock();
+  },
+  { passive: true },
+);
 
 // Estado do Modo Desafio
 let challengeActive = false;
@@ -236,6 +370,7 @@ async function activateCamera(): Promise<void> {
 
   try {
     await handTracker.start();
+    void requestWakeLock();
     updateControlsForMode('active');
     startOverlay.classList.add('is-hidden');
     setGesturePill('ready', 'Mostre a mão à câmara');
@@ -246,11 +381,11 @@ async function activateCamera(): Promise<void> {
       error instanceof HandTrackerError
         ? error.info
         : {
-            code: 'unknown',
-            title: 'Erro inesperado',
-            message: 'Não foi possível inicializar a câmara ou o detetor de mãos.',
-            tip: 'Recarregue a página e tente novamente.',
-          };
+          code: 'unknown',
+          title: 'Erro inesperado',
+          message: 'Não foi possível inicializar a câmara ou o detetor de mãos.',
+          tip: 'Recarregue a página e tente novamente.',
+        };
 
     updateControlsForMode('error');
     previewPlaceholderText.textContent = info.title;
@@ -272,6 +407,8 @@ async function activateCamera(): Promise<void> {
 function deactivateCamera(): void {
   handTracker.stop();
   gestureDetector.reset();
+  airPointer.hide();
+  handBladeVisible = false;
   showcase.setUserInteracting(false);
   updateControlsForMode('manual');
   previewPlaceholderText.textContent = 'Câmara em pausa';
@@ -309,6 +446,113 @@ function toggleChallengeMode(): void {
     showcase.clearChallengeTarget();
   }
 }
+
+function syncArcadeHud(stats: ArcadeStats): void {
+  if (stats.score !== lastRenderedScore) {
+    lastRenderedScore = stats.score;
+    arcadeScoreEl.textContent = String(stats.score);
+  }
+  if (stats.combo !== lastRenderedCombo) {
+    const grew = stats.combo > lastRenderedCombo;
+    lastRenderedCombo = stats.combo;
+    arcadeComboEl.textContent = `×${stats.combo}`;
+    if (grew && stats.combo > 1) {
+      arcadeComboPillEl.classList.add('is-pop');
+      if (comboPopTimer !== null) window.clearTimeout(comboPopTimer);
+      comboPopTimer = window.setTimeout(() => {
+        arcadeComboPillEl.classList.remove('is-pop');
+        comboPopTimer = null;
+      }, 150);
+    }
+  }
+  if (stats.lives !== lastRenderedLives) {
+    lastRenderedLives = stats.lives;
+    arcadeLivesEl.textContent = '♥'.repeat(Math.max(0, stats.lives)) || '—';
+  }
+  const ceilTime = Math.ceil(stats.timeRemainingSec);
+  if (ceilTime !== lastRenderedTime) {
+    lastRenderedTime = ceilTime;
+    arcadeTimeEl.textContent = `${ceilTime}s`;
+    arcadeTimeEl.classList.toggle('is-low', ceilTime <= 10 && ceilTime > 0);
+  }
+  if (stats.bestScore !== lastRenderedBest) {
+    lastRenderedBest = stats.bestScore;
+    arcadeBestEl.textContent = String(stats.bestScore);
+  }
+  if (stats.slowMoActive !== lastRenderedSlowMo) {
+    lastRenderedSlowMo = stats.slowMoActive;
+    appShell.dataset.slowmo = String(stats.slowMoActive);
+  }
+}
+
+function enterArcadeMode(): void {
+  if (challengeActive) {
+    toggleChallengeMode();
+  }
+  handBladeVisible = false;
+  bladeFilter.reset();
+  lastRenderedScore = -1;
+  lastRenderedCombo = 1;
+  lastRenderedLives = -1;
+  lastRenderedTime = -1;
+  lastRenderedBest = -1;
+  lastRenderedSlowMo = false;
+  lastRenderedFever = 0;
+  appShell.dataset.slowmo = 'false';
+  feverBannerEl.classList.remove('is-show-1', 'is-show-2');
+  arcadeComboEl.textContent = '×1';
+  appShell.classList.add('is-arcade');
+  applyFeverUI(0);
+  showcase.setShowcaseVisible(false);
+  arcade.start();
+  void requestWakeLock();
+  btnArcade.classList.add('is-on');
+  arcadeHud.classList.remove('hidden');
+  arcadeGameOverEl.classList.add('is-hidden');
+  syncArcadeHud(arcade.getStats());
+  sound.playClick();
+  showToast(
+    mode === 'active'
+      ? 'Mova o indicador no ar para cortar alvos e evitar bombas!'
+      : 'Arraste rápido com o dedo ou rato para fatiar!',
+  );
+}
+
+function exitArcadeMode(): void {
+  arcade.stop();
+  handBladeVisible = false;
+  bladeFilter.reset();
+  appShell.classList.remove('is-arcade');
+  appShell.dataset.slowmo = 'false';
+  feverBannerEl.classList.remove('is-show-1', 'is-show-2');
+  lastRenderedFever = 0;
+  applyFeverUI(0);
+  showcase.setShowcaseVisible(true);
+  btnArcade.classList.remove('is-on');
+  arcadeHud.classList.add('hidden');
+  arcadeGameOverEl.classList.add('is-hidden');
+  sound.playClick();
+}
+
+btnArcade.addEventListener('click', () => {
+  if (arcade.isActive) {
+    exitArcadeMode();
+  } else {
+    enterArcadeMode();
+  }
+});
+
+btnArcadeRetry.addEventListener('click', () => {
+  enterArcadeMode();
+});
+
+btnArcadeExit.addEventListener('click', () => {
+  exitArcadeMode();
+});
+
+btnArcadeTopExit.addEventListener('click', () => {
+  exitArcadeMode();
+});
 
 btnExplode.addEventListener('click', () => {
   const exploded = showcase.toggleExploded();
@@ -379,17 +623,39 @@ toastCloseBtn.addEventListener('click', () => {
   }
 });
 
-// Interação de apoio com rato / toque
+// Interação de apoio com rato / toque (com getCoalescedEvents para máxima reatividade)
 sceneContainer.addEventListener('pointerdown', (event: PointerEvent) => {
   isDragging = true;
   lastPointerX = event.clientX;
   lastPointerY = event.clientY;
   showcase.setUserInteracting(true);
   sceneContainer.setPointerCapture(event.pointerId);
+  if (arcade.isActive) {
+    const invW = 1 / Math.max(1, window.innerWidth);
+    const invH = 1 / Math.max(1, window.innerHeight);
+    arcade.pushBladeSample(event.clientX * invW, event.clientY * invH, performance.now());
+  }
 });
 
 sceneContainer.addEventListener('pointermove', (event: PointerEvent) => {
   if (!isDragging) return;
+  if (arcade.isActive) {
+    const invW = 1 / Math.max(1, window.innerWidth);
+    const invH = 1 / Math.max(1, window.innerHeight);
+    const now = performance.now();
+    // Captar todos os pontos intermédios que o ecrã tátil registou entre frames
+    const events =
+      typeof event.getCoalescedEvents === 'function' ? event.getCoalescedEvents() : [event];
+    if (events.length > 0) {
+      for (let i = 0; i < events.length; i++) {
+        const e = events[i];
+        arcade.pushBladeSample(e.clientX * invW, e.clientY * invH, now);
+      }
+    } else {
+      arcade.pushBladeSample(event.clientX * invW, event.clientY * invH, now);
+    }
+    return;
+  }
   const dx = (event.clientX - lastPointerX) / Math.max(240, window.innerWidth * 0.55);
   const dy = (event.clientY - lastPointerY) / Math.max(240, window.innerHeight * 0.55);
   lastPointerX = event.clientX;
@@ -401,6 +667,9 @@ function stopPointerDrag(event: PointerEvent): void {
   if (!isDragging) return;
   isDragging = false;
   showcase.setUserInteracting(false);
+  if (arcade.isActive && !handBladeVisible) {
+    arcade.clearBlade();
+  }
   if (sceneContainer.hasPointerCapture(event.pointerId)) {
     sceneContainer.releasePointerCapture(event.pointerId);
   }
@@ -478,73 +747,118 @@ function tick(nowMs: number): void {
     try {
       const detected = handTracker.detect(nowMs);
       if (detected !== undefined) {
-        const gesture = gestureDetector.update(detected, nowMs);
+        if (arcade.isActive) {
+          const arcadeStats = arcade.getStats();
+          const pinchNow =
+            detected && detected.length >= 21
+              ? Math.hypot(detected[4].x - detected[8].x, detected[4].y - detected[8].y) <
+              DEFAULT_GESTURE_CONFIG.pinchThreshold
+              : false;
+          airPointer.setHandLandmarks(detected, pinchNow, nowMs);
 
-        // Desenhar pontos e esqueleto da mão sobre o vídeo espelhado
-        handTracker.drawLandmarks(detected, {
-          isPinching: gesture.isPinching,
-          isOpenHand: gesture.isOpenHand,
-          accentColor: showcase.currentMeta.accentHex,
-        });
+          // No Modo Jogo: poupar CPU evitando atualizar barras técnicas da Montra
+          handTracker.drawLandmarks(detected, {
+            isPinching: pinchNow,
+            isOpenHand: false,
+            accentColor:
+              appShell.dataset.fever === '2'
+                ? '#ff3b9a'
+                : appShell.dataset.fever === '1'
+                  ? '#fbbf24'
+                  : '#22d3ee',
+            minimalMode: true,
+          });
 
-        // Aplicar rotação suave (o lerp acontece no Showcase3D)
-        if (gesture.isPinching) {
-          showcase.setUserInteracting(true);
-          showcase.rotateActiveBy(gesture.rotationDeltaX, gesture.rotationDeltaY);
-        } else if (!isDragging) {
-          showcase.setUserInteracting(false);
-        }
-
-        // Aplicar alternância por deslize com cooldown de 1 segundo
-        if (gesture.swipe) {
-          const meta = showcase.switchBySwipe(gesture.swipe);
-          updateActiveObjectUI(meta);
-          sound.playSwitch(meta.index);
-          triggerSwipeFlash(gesture.swipe);
-          lastSwipeFeedbackDir = gesture.swipe;
-          lastSwipeFeedbackUntil = nowMs + 650;
-        }
-
-        // Atualizar indicadores da pré-visualização
-        previewCard.classList.toggle('is-pinching', gesture.isPinching);
-        hintPinch.classList.toggle('is-highlighted', gesture.isPinching);
-
-        if (gesture.handDetected && gesture.pinchDistance !== null) {
-          const pct = Math.min(100, Math.max(0, (gesture.pinchDistance / PINCH_GAUGE_MAX) * 100));
-          pinchFill.style.width = `${pct.toFixed(1)}%`;
-          pinchTrack?.setAttribute('aria-valuenow', String(Math.round(pct)));
-          pinchValue.textContent = `${gesture.pinchDistance.toFixed(3)} / ${gesture.pinchThreshold.toFixed(2)}`;
-          handBadge.textContent = gesture.isPinching ? 'PINÇA' : gesture.isOpenHand ? 'ABERTA' : 'MÃO';
+          if (!arcadeStats.gameOver && detected && detected.length >= 9) {
+            rawHandTipX = 1 - detected[8].x;
+            rawHandTipY = detected[8].y;
+            handBladeVisible = true;
+          } else {
+            handBladeVisible = false;
+            bladeFilter.reset();
+            if (!isDragging) {
+              arcade.clearBlade();
+            }
+          }
         } else {
-          pinchFill.style.width = '0%';
-          pinchTrack?.setAttribute('aria-valuenow', '0');
-          pinchValue.textContent = '—';
-          handBadge.textContent = 'LIVE';
-        }
+          const gesture = gestureDetector.update(detected, nowMs);
+          // Quando a mão está aberta para deslizar/trocar de objeto na Montra, esconder o cursor
+          let airResult = { clickedButton: false };
+          if (gesture.isOpenHand) {
+            airPointer.hide();
+          } else {
+            airResult = airPointer.setHandLandmarks(detected, gesture.isPinching, nowMs);
+          }
 
-        // Atualizar texto do estado
-        const cooling = gesture.cooldownRemainingMs > 0;
-        if (nowMs < lastSwipeFeedbackUntil && lastSwipeFeedbackDir) {
-          const label =
-            lastSwipeFeedbackDir === 'right'
-              ? 'Deslize → peça anterior'
-              : 'Deslize ← próxima peça';
-          setGesturePill('swipe', label);
-        } else if (!gesture.handDetected) {
-          setGesturePill('ready', 'Mostre a mão à câmara');
-        } else if (gesture.isPinching) {
-          setGesturePill('pinch', 'Pinça ativa — a rodar');
-        } else if (gesture.isOpenHand && cooling) {
-          setGesturePill('open', 'Mão aberta — em cooldown');
-        } else if (gesture.isOpenHand) {
-          setGesturePill('open', 'Mão aberta — deslize para trocar');
-        } else {
-          setGesturePill('ready', 'Mão detetada');
+          // Desenhar pontos e esqueleto da mão sobre o vídeo espelhado
+          handTracker.drawLandmarks(detected, {
+            isPinching: gesture.isPinching,
+            isOpenHand: gesture.isOpenHand,
+            accentColor: showcase.currentMeta.accentHex,
+          });
+
+          // Se estiver a apontar/clicar num botão, não rodar o objeto 3D atrás
+          if (!airResult.clickedButton && !airPointer.isHoveringButton) {
+            // Aplicar rotação suave (o lerp acontece no Showcase3D)
+            if (gesture.isPinching) {
+              showcase.setUserInteracting(true);
+              showcase.rotateActiveBy(gesture.rotationDeltaX, gesture.rotationDeltaY);
+            } else if (!isDragging) {
+              showcase.setUserInteracting(false);
+            }
+
+            // Aplicar alternância por deslize com cooldown de 1 segundo
+            if (gesture.swipe) {
+              const meta = showcase.switchBySwipe(gesture.swipe);
+              updateActiveObjectUI(meta);
+              sound.playSwitch(meta.index);
+              triggerSwipeFlash(gesture.swipe);
+              lastSwipeFeedbackDir = gesture.swipe;
+              lastSwipeFeedbackUntil = nowMs + 650;
+            }
+          }
+
+          // Atualizar indicadores da pré-visualização
+          previewCard.classList.toggle('is-pinching', gesture.isPinching);
+          hintPinch.classList.toggle('is-highlighted', gesture.isPinching);
+
+          if (gesture.handDetected && gesture.pinchDistance !== null) {
+            const pct = Math.min(100, Math.max(0, (gesture.pinchDistance / PINCH_GAUGE_MAX) * 100));
+            pinchFill.style.width = `${pct.toFixed(1)}%`;
+            pinchTrack?.setAttribute('aria-valuenow', String(Math.round(pct)));
+            pinchValue.textContent = `${gesture.pinchDistance.toFixed(3)} / ${gesture.pinchThreshold.toFixed(2)}`;
+            handBadge.textContent = gesture.isPinching ? 'PINÇA' : gesture.isOpenHand ? 'ABERTA' : 'MÃO';
+          } else {
+            pinchFill.style.width = '0%';
+            pinchTrack?.setAttribute('aria-valuenow', '0');
+            pinchValue.textContent = '—';
+            handBadge.textContent = 'LIVE';
+          }
+
+          // Atualizar texto do estado
+          const cooling = gesture.cooldownRemainingMs > 0;
+          if (nowMs < lastSwipeFeedbackUntil && lastSwipeFeedbackDir) {
+            const label =
+              lastSwipeFeedbackDir === 'right'
+                ? 'Deslize → peça anterior'
+                : 'Deslize ← próxima peça';
+            setGesturePill('swipe', label);
+          } else if (!gesture.handDetected) {
+            setGesturePill('ready', 'Mostre a mão à câmara');
+          } else if (gesture.isPinching) {
+            setGesturePill('pinch', 'Pinça ativa — a rodar');
+          } else if (gesture.isOpenHand && cooling) {
+            setGesturePill('open', 'Mão aberta — em cooldown');
+          } else if (gesture.isOpenHand) {
+            setGesturePill('open', 'Mão aberta — deslize para trocar');
+          } else {
+            setGesturePill('ready', 'Mão detetada');
+          }
         }
       }
 
-      // Atualizar barra de cooldown (1s) continuamente a cada frame
-      if (gestureDetector.config.swipeCooldownMs > 0) {
+      // Atualizar barra de cooldown (1s) apenas fora do Modo Jogo
+      if (!arcade.isActive && gestureDetector.config.swipeCooldownMs > 0) {
         const remaining = gestureDetector.getCooldownRemainingMs(nowMs);
         cooldownWrap.classList.toggle('is-cooling', remaining > 0);
         cooldownFill.style.width = `${Math.round((remaining / gestureDetector.config.swipeCooldownMs) * 100)}%`;
@@ -553,6 +867,18 @@ function tick(nowMs: number): void {
       deactivateCamera();
       showToast('Erro durante o rastreamento da mão. A câmara foi desativada.');
     }
+  }
+
+  // Atualizar cursor no ar a 60+ FPS (no Modo Jogo só aparece sobre botões como "Sair" ou no ecrã final)
+  if (mode === 'active') {
+    const suppressAirCursor = arcade.isActive && !arcade.getStats().gameOver;
+    airPointer.update(nowMs, suppressAirCursor);
+  }
+
+  // One Euro Filter a 60+ FPS desacoplado do MediaPipe (~28 FPS)
+  if (arcade.isActive && !arcade.getStats().gameOver && handBladeVisible && !isDragging) {
+    const smooth = bladeFilter.filter(rawHandTipX, rawHandTipY, nowMs);
+    arcade.pushBladeSample(smooth.x, smooth.y, nowMs);
   }
 
   if (challengeActive) {
@@ -581,11 +907,22 @@ function tick(nowMs: number): void {
     }
   }
 
+  if (arcade.isActive) {
+    arcade.update(dtSeconds, nowMs);
+    syncArcadeHud(arcade.getStats());
+  }
+
   showcase.update(dtSeconds);
   window.requestAnimationFrame(tick);
 }
 
 window.addEventListener('beforeunload', () => {
+  if (screenWakeLock) {
+    void screenWakeLock.release().catch(() => {});
+    screenWakeLock = null;
+  }
+  airPointer.dispose();
+  arcade.dispose();
   handTracker.dispose();
   showcase.dispose();
 });

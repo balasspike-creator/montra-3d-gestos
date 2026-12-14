@@ -36,6 +36,8 @@ export interface DrawHandOptions {
   isPinching: boolean;
   isOpenHand: boolean;
   accentColor: string;
+  /** Modo compacto circular para o Modo Jogo (mostra apenas o ponto do indicador). */
+  minimalMode?: boolean;
 }
 
 const HAND_CONNECTIONS: ReadonlyArray<readonly [number, number]> = [
@@ -136,8 +138,11 @@ export class HandTracker {
   private landmarker: HandLandmarker | null = null;
   private stream: MediaStream | null = null;
   private lastVideoTime = -1;
+  private lastDetectMs = -Infinity;
   private running = false;
   private readonly onStreamEnded?: () => void;
+  /** Intervalo mínimo entre inferências MediaPipe (~31 FPS) para fluidez e baixa carga no telemóvel. */
+  private static readonly MIN_DETECT_INTERVAL_MS = 32;
 
   constructor(
     video: HTMLVideoElement,
@@ -184,15 +189,15 @@ export class HandTracker {
       });
     }
 
-    // 1. Pedir permissão e abrir stream com fallback mais permissivo para telemóveis
+    // 1. Pedir resolução reduzida (480x360) suficiente para MediaPipe e muito mais rápida no telemóvel
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: {
           facingMode: 'user',
-          width: { ideal: 640 },
-          height: { ideal: 480 },
+          width: { ideal: 480, max: 640 },
+          height: { ideal: 360, max: 480 },
         },
       });
     } catch (firstError) {
@@ -259,6 +264,7 @@ export class HandTracker {
     }
 
     this.lastVideoTime = -1;
+    this.lastDetectMs = -Infinity;
     this.running = true;
     this.syncCanvasSize();
   }
@@ -270,9 +276,9 @@ export class HandTracker {
     const commonOptions = {
       runningMode: 'VIDEO' as const,
       numHands: 1,
-      minHandDetectionConfidence: 0.55,
-      minHandPresenceConfidence: 0.55,
-      minTrackingConfidence: 0.55,
+      minHandDetectionConfidence: 0.6,
+      minHandPresenceConfidence: 0.6,
+      minTrackingConfidence: 0.6,
     };
 
     for (const wasmUrl of wasmSources) {
@@ -317,11 +323,17 @@ export class HandTracker {
       return undefined;
     }
 
+    // Desacoplar MediaPipe (~28 FPS) do render loop do Three.js (60+ FPS)
+    if (timestampMs - this.lastDetectMs < HandTracker.MIN_DETECT_INTERVAL_MS) {
+      return undefined;
+    }
+
     if (this.video.currentTime === this.lastVideoTime) {
       return undefined;
     }
 
     this.lastVideoTime = this.video.currentTime;
+    this.lastDetectMs = timestampMs;
     const result = this.landmarker.detectForVideo(this.video, timestampMs);
     const firstHand: NormalizedLandmark[] | undefined = result.landmarks[0];
 
@@ -334,7 +346,7 @@ export class HandTracker {
 
   public syncCanvasSize(): void {
     const rect = this.canvas.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const targetW = Math.max(1, Math.round(rect.width * dpr));
     const targetH = Math.max(1, Math.round(rect.height * dpr));
 
@@ -356,7 +368,7 @@ export class HandTracker {
   public drawLandmarks(landmarks: readonly HandLandmark[] | null, options: DrawHandOptions): void {
     this.syncCanvasSize();
     const ctx = this.ctx;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const width = this.canvas.width / dpr;
     const height = this.canvas.height / dpr;
 
@@ -381,6 +393,20 @@ export class HandTracker {
       x: offsetX + (1 - lm.x) * renderW,
       y: offsetY + lm.y * renderH,
     });
+
+    if (options.minimalMode) {
+      const tip = project(landmarks[8]);
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, 10, 0, Math.PI * 2);
+      ctx.fillStyle = `${options.accentColor}44`;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
 
     const points = landmarks.map(project);
 
