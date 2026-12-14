@@ -1,0 +1,889 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+
+export interface ShowcaseItemMeta {
+  index: number;
+  code: string;
+  shortLabel: string;
+  title: string;
+  subtitle: string;
+  accentHex: string;
+}
+
+export const SHOWCASE_ITEMS: readonly ShowcaseItemMeta[] = [
+  {
+    index: 0,
+    code: '01',
+    shortLabel: 'Armilar',
+    title: 'Giroscópio Armilar',
+    subtitle: 'Latão escovado, titânio e núcleo orbital',
+    accentHex: '#f0b35e',
+  },
+  {
+    index: 1,
+    code: '02',
+    shortLabel: 'Cristal',
+    title: 'Cristal Prismático',
+    subtitle: 'Vidro refrativo, malha facetada e halo ciano',
+    accentHex: '#57d7e8',
+  },
+  {
+    index: 2,
+    code: '03',
+    shortLabel: 'Toroidal',
+    title: 'Escultura Toroidal',
+    subtitle: 'Nó geométrico em cobre anodizado e grafite',
+    accentHex: '#e8795f',
+  },
+] as const;
+
+interface ExplodePart {
+  object: THREE.Object3D;
+  restPos: THREE.Vector3;
+  explodeOffset: THREE.Vector3;
+}
+
+interface ShowcaseEntry {
+  meta: ShowcaseItemMeta;
+  root: THREE.Group;
+  innerSpinGroup: THREE.Group | null;
+  secondarySpinGroup: THREE.Group | null;
+  explodeParts: ExplodePart[];
+  targetRotX: number;
+  targetRotY: number;
+  currentRotX: number;
+  currentRotY: number;
+  currentX: number;
+  targetX: number;
+  currentScale: number;
+  targetScale: number;
+}
+
+/**
+ * Cria uma textura procedural de metal escovado usada para roughness/bump maps.
+ */
+function createBrushedTexture(seed = 1): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, size, size);
+
+    let s = seed * 9301 + 49297;
+    const rand = () => {
+      s = (s * 9301 + 49297) % 233280;
+      return s / 233280;
+    };
+
+    for (let y = 0; y < size; y++) {
+      const shade = Math.floor(108 + rand() * 54);
+      ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+      ctx.fillRect(0, y, size, 1);
+
+      // Riscos subtis de maquinação
+      if (rand() > 0.72) {
+        const len = 30 + rand() * 140;
+        const x = rand() * size;
+        const alpha = 0.08 + rand() * 0.14;
+        ctx.fillStyle = `rgba(255,255,255,${alpha})`;
+        ctx.fillRect(x, y, len, 1);
+      }
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(3, 3);
+  return texture;
+}
+
+/**
+ * Cria uma textura de sombra de contacto suave para projetar sob o objeto flutuante.
+ */
+function createContactShadowTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    const grad = ctx.createRadialGradient(
+      size / 2,
+      size / 2,
+      size * 0.04,
+      size / 2,
+      size / 2,
+      size * 0.48,
+    );
+    grad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+    grad.addColorStop(0.45, 'rgba(0, 0, 0, 0.34)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+
+  return new THREE.CanvasTexture(canvas);
+}
+
+export class Showcase3D {
+  private readonly container: HTMLElement;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly pmremGenerator: THREE.PMREMGenerator;
+  private readonly environmentRT: THREE.WebGLRenderTarget;
+  private readonly resizeObserver: ResizeObserver;
+
+  private readonly entries: ShowcaseEntry[] = [];
+  private readonly rimLight: THREE.DirectionalLight;
+  private readonly underGlowLight: THREE.PointLight;
+  private readonly stageRingMaterial: THREE.MeshBasicMaterial;
+  private readonly stageOuterRingMaterial: THREE.MeshBasicMaterial;
+  private readonly dustPoints: THREE.Points;
+  private readonly targetAccentColor = new THREE.Color(SHOWCASE_ITEMS[0].accentHex);
+  private readonly currentAccentColor = new THREE.Color(SHOWCASE_ITEMS[0].accentHex);
+
+  private activeIndex = 0;
+  private elapsed = 0;
+  private lastUserInteractionAt = -10;
+  private isUserInteracting = false;
+
+  private targetZoomZ = 6.2;
+  private currentZoomZ = 6.2;
+  private targetExplode = 0;
+  private currentExplode = 0;
+
+  private challengeTarget: { x: number; y: number } | null = null;
+  private readonly challengeHalo: THREE.Group;
+  private readonly challengeRingMat: THREE.MeshBasicMaterial;
+
+  private static readonly ROTATION_SENSITIVITY_X = 5.4;
+  private static readonly ROTATION_SENSITIVITY_Y = 6.2;
+  private static readonly MAX_TILT_X = 1.32;
+  private static readonly OFFSCREEN_OFFSET_X = 5.4;
+  private static readonly MIN_ZOOM_Z = 3.7;
+  private static readonly MAX_ZOOM_Z = 9.2;
+
+  constructor(container: HTMLElement) {
+    this.container = container;
+
+    this.scene = new THREE.Scene();
+    this.scene.fog = new THREE.FogExp2(0x090c13, 0.055);
+
+    const width = Math.max(1, container.clientWidth);
+    const height = Math.max(1, container.clientHeight);
+
+    this.camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 60);
+    this.camera.position.set(0, 0.35, 6.2);
+    this.camera.lookAt(0, -0.05, 0);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(width, height);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
+    container.appendChild(this.renderer.domElement);
+
+    // Iluminação IBL procedural para reflexos metálicos realistas
+    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.environmentRT = this.pmremGenerator.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
+    this.scene.environment = this.environmentRT.texture;
+
+    // Sistema de luzes de estúdio
+    const hemiLight = new THREE.HemisphereLight(0xd8e6ff, 0x10131d, 0.85);
+    this.scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xfff4e6, 2.4);
+    keyLight.position.set(4.5, 6, 5.5);
+    this.scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0x88b4ff, 0.85);
+    fillLight.position.set(-5.5, 2.5, 2.8);
+    this.scene.add(fillLight);
+
+    this.rimLight = new THREE.DirectionalLight(this.currentAccentColor, 2.8);
+    this.rimLight.position.set(-3.2, 3.8, -5.2);
+    this.scene.add(this.rimLight);
+
+    this.underGlowLight = new THREE.PointLight(this.currentAccentColor, 6.5, 7, 2);
+    this.underGlowLight.position.set(0, -1.65, 0.4);
+    this.scene.add(this.underGlowLight);
+
+    // Palco circular minimalista
+    const stageGroup = new THREE.Group();
+    stageGroup.position.y = -1.78;
+    this.scene.add(stageGroup);
+
+    const plinthGeo = new THREE.CylinderGeometry(2.05, 2.25, 0.14, 72);
+    const plinthMat = new THREE.MeshStandardMaterial({
+      color: 0x0e131d,
+      metalness: 0.65,
+      roughness: 0.48,
+    });
+    const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
+    plinthMesh.position.y = -0.09;
+    stageGroup.add(plinthMesh);
+
+    const ringGeo = new THREE.RingGeometry(1.58, 1.615, 96);
+    ringGeo.rotateX(-Math.PI / 2);
+    this.stageRingMaterial = new THREE.MeshBasicMaterial({
+      color: this.currentAccentColor,
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
+    });
+    const innerRing = new THREE.Mesh(ringGeo, this.stageRingMaterial);
+    innerRing.position.y = 0.005;
+    stageGroup.add(innerRing);
+
+    const outerRingGeo = new THREE.RingGeometry(2.02, 2.04, 96);
+    outerRingGeo.rotateX(-Math.PI / 2);
+    this.stageOuterRingMaterial = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.11,
+      side: THREE.DoubleSide,
+    });
+    const outerRing = new THREE.Mesh(outerRingGeo, this.stageOuterRingMaterial);
+    outerRing.position.y = 0.002;
+    stageGroup.add(outerRing);
+
+    const shadowPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.4, 3.4),
+      new THREE.MeshBasicMaterial({
+        map: createContactShadowTexture(),
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.8,
+      }),
+    );
+    shadowPlane.rotation.x = -Math.PI / 2;
+    shadowPlane.position.y = 0.01;
+    stageGroup.add(shadowPlane);
+
+    // Partículas subtis em suspensão
+    this.dustPoints = this.createAmbientDust();
+    this.scene.add(this.dustPoints);
+
+    // Indicador visual do Modo Desafio (alvo de alinhamento)
+    this.challengeHalo = new THREE.Group();
+    this.challengeRingMat = new THREE.MeshBasicMaterial({
+      color: 0x3ee2a8,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+    });
+    const targetRing = new THREE.Mesh(
+      new THREE.RingGeometry(1.72, 1.76, 64),
+      this.challengeRingMat,
+    );
+    const targetCross = new THREE.Mesh(
+      new THREE.RingGeometry(0.18, 0.22, 24),
+      this.challengeRingMat,
+    );
+    targetCross.position.z = 1.74;
+    this.challengeHalo.add(targetRing, targetCross);
+    this.challengeHalo.visible = false;
+    this.scene.add(this.challengeHalo);
+
+    // Construir os 3 objetos 3D distintos
+    const brushedMap = createBrushedTexture(3);
+    const armillary = this.buildArmillarySphere(brushedMap);
+    const crystal = this.buildPrismaticCrystal();
+    const toroidal = this.buildToroidalSculpture(brushedMap);
+
+    const builds = [armillary, crystal, toroidal];
+    for (let i = 0; i < SHOWCASE_ITEMS.length; i++) {
+      const meta = SHOWCASE_ITEMS[i];
+      const built = builds[i];
+      const isInitial = i === 0;
+
+      built.root.position.set(isInitial ? 0 : Showcase3D.OFFSCREEN_OFFSET_X, 0.08, 0);
+      built.root.scale.setScalar(isInitial ? 1 : 0.72);
+      built.root.visible = isInitial;
+      this.scene.add(built.root);
+
+      const explodeParts: ExplodePart[] = [];
+      built.root.children.forEach((child, idx) => {
+        const angle = (idx / Math.max(1, built.root.children.length)) * Math.PI * 2;
+        const dir = new THREE.Vector3(
+          Math.cos(angle) * 0.55,
+          ((idx % 3) - 1) * 0.35,
+          Math.sin(angle) * 0.55,
+        );
+        explodeParts.push({
+          object: child,
+          restPos: child.position.clone(),
+          explodeOffset: dir,
+        });
+      });
+
+      this.entries.push({
+        meta,
+        root: built.root,
+        innerSpinGroup: built.innerSpinGroup,
+        secondarySpinGroup: built.secondarySpinGroup,
+        explodeParts,
+        targetRotX: 0.24,
+        targetRotY: 0.45,
+        currentRotX: 0.24,
+        currentRotY: 0.45,
+        currentX: isInitial ? 0 : Showcase3D.OFFSCREEN_OFFSET_X,
+        targetX: isInitial ? 0 : Showcase3D.OFFSCREEN_OFFSET_X,
+        currentScale: isInitial ? 1 : 0.72,
+        targetScale: isInitial ? 1 : 0.72,
+      });
+    }
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+  }
+
+  private createAmbientDust(): THREE.Points {
+    const count = 90;
+    const positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const radius = 2.6 + Math.random() * 5.2;
+      const angle = Math.random() * Math.PI * 2;
+      positions[i * 3] = Math.cos(angle) * radius;
+      positions[i * 3 + 1] = (Math.random() - 0.38) * 4.8;
+      positions[i * 3 + 2] = Math.sin(angle) * radius - 1.5;
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+    const material = new THREE.PointsMaterial({
+      color: 0xdbe6ff,
+      size: 0.032,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+    });
+
+    return new THREE.Points(geometry, material);
+  }
+
+  /**
+   * Objeto 1: Giroscópio Armilar — anéis metálicos concêntricos, esferas orbitais e núcleo facetado.
+   */
+  private buildArmillarySphere(brushedMap: THREE.CanvasTexture): {
+    root: THREE.Group;
+    innerSpinGroup: THREE.Group;
+    secondarySpinGroup: THREE.Group;
+  } {
+    const root = new THREE.Group();
+
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xe6b46b,
+      metalness: 0.92,
+      roughness: 0.24,
+      roughnessMap: brushedMap,
+      bumpMap: brushedMap,
+      bumpScale: 0.012,
+    });
+
+    const titaniumMat = new THREE.MeshStandardMaterial({
+      color: 0x9aa4b2,
+      metalness: 0.9,
+      roughness: 0.28,
+      roughnessMap: brushedMap,
+    });
+
+    const obsidianMat = new THREE.MeshStandardMaterial({
+      color: 0x1a1f29,
+      metalness: 0.5,
+      roughness: 0.35,
+    });
+
+    const glowMat = new THREE.MeshStandardMaterial({
+      color: 0xffd28a,
+      emissive: 0xf09c38,
+      emissiveIntensity: 1.9,
+      roughness: 0.2,
+    });
+
+    // Anel equatorial externo
+    const outerRing = new THREE.Mesh(new THREE.TorusGeometry(1.32, 0.055, 24, 96), brassMat);
+    outerRing.rotation.x = Math.PI / 2;
+    root.add(outerRing);
+
+    // 4 marcadores cardinais no anel externo
+    const markerGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.14, 16);
+    for (let i = 0; i < 4; i++) {
+      const angle = (i * Math.PI) / 2;
+      const marker = new THREE.Mesh(markerGeo, titaniumMat);
+      marker.position.set(Math.cos(angle) * 1.32, 0, Math.sin(angle) * 1.32);
+      marker.rotation.z = Math.PI / 2;
+      marker.rotation.y = -angle;
+      root.add(marker);
+    }
+
+    // Segundo anel meridiano
+    const middleGroup = new THREE.Group();
+    const midRing = new THREE.Mesh(new THREE.TorusGeometry(1.06, 0.048, 22, 84), titaniumMat);
+    middleGroup.add(midRing);
+
+    const thinAccentRing = new THREE.Mesh(
+      new THREE.TorusGeometry(1.135, 0.012, 12, 96),
+      glowMat,
+    );
+    middleGroup.add(thinAccentRing);
+
+    // Esferas orbitais
+    const beadGeo = new THREE.SphereGeometry(0.068, 20, 20);
+    const beadA = new THREE.Mesh(beadGeo, brassMat);
+    beadA.position.set(1.06, 0, 0);
+    const beadB = new THREE.Mesh(beadGeo, brassMat);
+    beadB.position.set(-1.06, 0, 0);
+    middleGroup.add(beadA, beadB);
+    root.add(middleGroup);
+
+    // Terceiro anel interno + núcleo
+    const innerGroup = new THREE.Group();
+    const innerRing = new THREE.Mesh(new THREE.TorusGeometry(0.78, 0.04, 20, 72), brassMat);
+    innerRing.rotation.y = Math.PI / 2;
+    innerRing.rotation.x = Math.PI / 5;
+    innerGroup.add(innerRing);
+
+    const core = new THREE.Mesh(new THREE.IcosahedronGeometry(0.42, 0), obsidianMat);
+    innerGroup.add(core);
+
+    const coreCage = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(0.46, 0)),
+      new THREE.LineBasicMaterial({ color: 0xf4bd6e, transparent: true, opacity: 0.72 }),
+    );
+    innerGroup.add(coreCage);
+
+    const heart = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), glowMat);
+    innerGroup.add(heart);
+
+    // Eixo vertical fino atravessando o conjunto
+    const spindle = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 2.75, 16), titaniumMat);
+    spindle.rotation.z = Math.PI / 8;
+    root.add(spindle);
+
+    root.add(innerGroup);
+    return { root, innerSpinGroup: innerGroup, secondarySpinGroup: middleGroup };
+  }
+
+  /**
+   * Objeto 2: Cristal Prismático — envoltório refrativo facetado com núcleo luminoso e halos.
+   */
+  private buildPrismaticCrystal(): {
+    root: THREE.Group;
+    innerSpinGroup: THREE.Group;
+    secondarySpinGroup: THREE.Group;
+  } {
+    const root = new THREE.Group();
+
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xaef1ff,
+      metalness: 0.05,
+      roughness: 0.08,
+      transmission: 0.78,
+      ior: 1.55,
+      thickness: 1.35,
+      iridescence: 0.75,
+      iridescenceIOR: 1.4,
+      clearcoat: 1,
+      clearcoatRoughness: 0.06,
+      flatShading: true,
+    });
+
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: 0x7ef2ff,
+      emissive: 0x16b7d4,
+      emissiveIntensity: 2.2,
+      roughness: 0.15,
+      metalness: 0.2,
+      flatShading: true,
+    });
+
+    const chromeMat = new THREE.MeshStandardMaterial({
+      color: 0xd0e2ee,
+      metalness: 0.96,
+      roughness: 0.14,
+    });
+
+    // Corpo principal facetado alongado
+    const outerCrystalGeo = new THREE.OctahedronGeometry(1.06, 0);
+    outerCrystalGeo.scale(0.86, 1.34, 0.86);
+    const outerCrystal = new THREE.Mesh(outerCrystalGeo, glassMat);
+    root.add(outerCrystal);
+
+    // Arestas luminosas
+    const edges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(outerCrystalGeo),
+      new THREE.LineBasicMaterial({ color: 0x9cf4ff, transparent: true, opacity: 0.78 }),
+    );
+    root.add(edges);
+
+    // Núcleo cristalino interno
+    const innerGroup = new THREE.Group();
+    const innerCoreGeo = new THREE.IcosahedronGeometry(0.42, 0);
+    innerCoreGeo.scale(0.9, 1.28, 0.9);
+    const innerCore = new THREE.Mesh(innerCoreGeo, coreMat);
+    innerGroup.add(innerCore);
+
+    const innerLattice = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.OctahedronGeometry(0.68, 1)),
+      new THREE.LineBasicMaterial({ color: 0x57d7e8, transparent: true, opacity: 0.45 }),
+    );
+    innerGroup.add(innerLattice);
+    root.add(innerGroup);
+
+    // Halos inclinados com pequenos estilhaços orbitais
+    const haloGroup = new THREE.Group();
+    const haloA = new THREE.Mesh(new THREE.TorusGeometry(1.28, 0.018, 16, 96), chromeMat);
+    haloA.rotation.set(Math.PI / 2.4, 0.35, 0);
+    haloGroup.add(haloA);
+
+    const haloB = new THREE.Mesh(new THREE.TorusGeometry(1.42, 0.01, 14, 96), coreMat);
+    haloB.rotation.set(-Math.PI / 3.1, 0.55, 0.4);
+    haloGroup.add(haloB);
+
+    const shardGeo = new THREE.OctahedronGeometry(0.11, 0);
+    shardGeo.scale(0.6, 1.5, 0.6);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const shard = new THREE.Mesh(shardGeo, i % 2 === 0 ? glassMat : chromeMat);
+      shard.position.set(
+        Math.cos(a) * 1.28,
+        Math.sin(a * 2) * 0.34,
+        Math.sin(a) * 1.28,
+      );
+      shard.rotation.set(a, a * 0.7, 0.3);
+      haloGroup.add(shard);
+    }
+
+    root.add(haloGroup);
+    return { root, innerSpinGroup: innerGroup, secondarySpinGroup: haloGroup };
+  }
+
+  /**
+   * Objeto 3: Escultura Toroidal — nó geométrico contínuo em cobre anodizado e anéis satélite.
+   */
+  private buildToroidalSculpture(brushedMap: THREE.CanvasTexture): {
+    root: THREE.Group;
+    innerSpinGroup: THREE.Group;
+    secondarySpinGroup: THREE.Group;
+  } {
+    const root = new THREE.Group();
+
+    const copperMat = new THREE.MeshPhysicalMaterial({
+      color: 0xe37c62,
+      metalness: 0.88,
+      roughness: 0.22,
+      roughnessMap: brushedMap,
+      bumpMap: brushedMap,
+      bumpScale: 0.01,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.16,
+      iridescence: 0.38,
+      iridescenceIOR: 1.5,
+    });
+
+    const graphiteMat = new THREE.MeshStandardMaterial({
+      color: 0x1c202a,
+      metalness: 0.82,
+      roughness: 0.26,
+    });
+
+    const accentMat = new THREE.MeshStandardMaterial({
+      color: 0xffa78a,
+      emissive: 0xe86445,
+      emissiveIntensity: 1.6,
+      roughness: 0.25,
+    });
+
+    const knotGeo = new THREE.TorusKnotGeometry(0.84, 0.22, 220, 34, 3, 4);
+    const knotMesh = new THREE.Mesh(knotGeo, copperMat);
+    root.add(knotMesh);
+
+    const pearlGroup = new THREE.Group();
+    const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.34, 36, 36), graphiteMat);
+    pearlGroup.add(pearl);
+
+    const pearlRing = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.016, 16, 64), accentMat);
+    pearlRing.rotation.x = Math.PI / 2.2;
+    pearlGroup.add(pearlRing);
+    root.add(pearlGroup);
+
+    const satGroup = new THREE.Group();
+    const orbitTrack = new THREE.Mesh(new THREE.TorusGeometry(1.44, 0.014, 14, 96), graphiteMat);
+    orbitTrack.rotation.x = Math.PI / 2.05;
+    satGroup.add(orbitTrack);
+
+    const nodeGeo = new THREE.SphereGeometry(0.06, 18, 18);
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      const node = new THREE.Mesh(nodeGeo, i === 0 ? accentMat : copperMat);
+      node.position.set(Math.cos(a) * 1.44, Math.sin(a) * 0.06, Math.sin(a) * 1.44);
+      satGroup.add(node);
+    }
+
+    root.add(satGroup);
+    return { root, innerSpinGroup: pearlGroup, secondarySpinGroup: satGroup };
+  }
+
+  public get currentIndex(): number {
+    return this.activeIndex;
+  }
+
+  public get currentMeta(): ShowcaseItemMeta {
+    return SHOWCASE_ITEMS[this.activeIndex];
+  }
+
+  public setUserInteracting(active: boolean): void {
+    this.isUserInteracting = active;
+    if (active) {
+      this.lastUserInteractionAt = this.elapsed;
+    }
+  }
+
+  /**
+   * Atualiza a rotação alvo do objeto ativo usando deltas normalizados da pinça ou do rato.
+   */
+  public rotateActiveBy(deltaX: number, deltaY: number): void {
+    const entry = this.entries[this.activeIndex];
+    if (!entry) return;
+
+    entry.targetRotY += deltaX * Showcase3D.ROTATION_SENSITIVITY_Y;
+    entry.targetRotX = THREE.MathUtils.clamp(
+      entry.targetRotX + deltaY * Showcase3D.ROTATION_SENSITIVITY_X,
+      -Showcase3D.MAX_TILT_X,
+      Showcase3D.MAX_TILT_X,
+    );
+    this.lastUserInteractionAt = this.elapsed;
+  }
+
+  public resetActiveRotation(): void {
+    const entry = this.entries[this.activeIndex];
+    if (!entry) return;
+    entry.targetRotX = 0.24;
+    entry.targetRotY = 0.45;
+    this.targetZoomZ = 6.2;
+  }
+
+  public get isExploded(): boolean {
+    return this.targetExplode > 0.5;
+  }
+
+  public setExploded(exploded: boolean): void {
+    this.targetExplode = exploded ? 1 : 0;
+  }
+
+  public toggleExploded(): boolean {
+    this.targetExplode = this.targetExplode > 0.5 ? 0 : 1;
+    return this.isExploded;
+  }
+
+  public zoomBy(delta: number): void {
+    this.targetZoomZ = THREE.MathUtils.clamp(
+      this.targetZoomZ + delta,
+      Showcase3D.MIN_ZOOM_Z,
+      Showcase3D.MAX_ZOOM_Z,
+    );
+  }
+
+  public setChallengeTarget(rotX: number, rotY: number): void {
+    this.challengeTarget = { x: rotX, y: rotY };
+    this.challengeHalo.rotation.set(rotX, rotY, 0);
+    this.challengeHalo.visible = true;
+  }
+
+  public clearChallengeTarget(): void {
+    this.challengeTarget = null;
+    this.challengeHalo.visible = false;
+  }
+
+  /**
+   * Devolve progresso de alinhamento [0..1] entre o objeto ativo e o alvo do desafio.
+   */
+  public getAlignmentProgress(): number {
+    if (!this.challengeTarget) return 0;
+    const entry = this.entries[this.activeIndex];
+    if (!entry) return 0;
+
+    const dx = Math.abs(entry.currentRotX - this.challengeTarget.x);
+    const rawDy = Math.abs(entry.currentRotY - this.challengeTarget.y) % (Math.PI * 2);
+    const dy = Math.min(rawDy, Math.PI * 2 - rawDy);
+    const dist = Math.hypot(dx, dy);
+    return THREE.MathUtils.clamp(1 - dist / 0.85, 0, 1);
+  }
+
+  /**
+   * Avança ou recua entre os 3 objetos com transição horizontal animada.
+   * `swipeDirection = 'right'` move o objeto atual para a direita (entra o anterior pela esquerda).
+   * `swipeDirection = 'left'` move o objeto atual para a esquerda (entra o próximo pela direita).
+   */
+  public switchBySwipe(swipeDirection: 'left' | 'right'): ShowcaseItemMeta {
+    const count = this.entries.length;
+    const nextIndex =
+      swipeDirection === 'left'
+        ? (this.activeIndex + 1) % count
+        : (this.activeIndex - 1 + count) % count;
+    const exitSign = swipeDirection === 'left' ? -1 : 1;
+    return this.selectIndex(nextIndex, exitSign);
+  }
+
+  public selectIndex(nextIndex: number, explicitExitSign?: 1 | -1): ShowcaseItemMeta {
+    const count = this.entries.length;
+    const normalized = ((nextIndex % count) + count) % count;
+    if (normalized === this.activeIndex) {
+      return SHOWCASE_ITEMS[this.activeIndex];
+    }
+
+    const exitSign: 1 | -1 = explicitExitSign ?? (normalized > this.activeIndex ? -1 : 1);
+    const outgoing = this.entries[this.activeIndex];
+    const incoming = this.entries[normalized];
+
+    outgoing.targetX = exitSign * Showcase3D.OFFSCREEN_OFFSET_X;
+    outgoing.targetScale = 0.72;
+
+    // Posicionar entrada do lado oposto
+    incoming.currentX = -exitSign * Showcase3D.OFFSCREEN_OFFSET_X;
+    incoming.targetX = 0;
+    incoming.currentScale = 0.74;
+    incoming.targetScale = 1;
+    incoming.root.position.x = incoming.currentX;
+    incoming.root.scale.setScalar(incoming.currentScale);
+    incoming.root.visible = true;
+
+    this.activeIndex = normalized;
+    this.targetAccentColor.set(incoming.meta.accentHex);
+
+    return incoming.meta;
+  }
+
+  public update(dtSeconds: number): void {
+    const dt = Math.min(Math.max(dtSeconds, 0.001), 0.05);
+    this.elapsed += dt;
+
+    // Fator de interpolação linear independente da taxa de atualização do monitor
+    const rotLerpAlpha = 1 - Math.exp(-10.5 * dt);
+    const slideLerpAlpha = 1 - Math.exp(-8.2 * dt);
+    const colorLerpAlpha = 1 - Math.exp(-5.0 * dt);
+
+    // Zoom suave da câmara
+    this.currentZoomZ = THREE.MathUtils.lerp(this.currentZoomZ, this.targetZoomZ, slideLerpAlpha);
+    this.camera.position.z = this.currentZoomZ;
+
+    // Vista explodida suave
+    this.currentExplode = THREE.MathUtils.lerp(
+      this.currentExplode,
+      this.targetExplode,
+      slideLerpAlpha,
+    );
+
+    // Suavização da cor de destaque na luz de recorte e no palco
+    this.currentAccentColor.lerp(this.targetAccentColor, colorLerpAlpha);
+    this.rimLight.color.copy(this.currentAccentColor);
+    this.underGlowLight.color.copy(this.currentAccentColor);
+    this.stageRingMaterial.color.copy(this.currentAccentColor);
+
+    // Rotação ambiente suave quando o utilizador não está a rodar há mais de 1.4s
+    const active = this.entries[this.activeIndex];
+    if (active && !this.isUserInteracting && this.elapsed - this.lastUserInteractionAt > 1.4) {
+      active.targetRotY += 0.28 * dt;
+    }
+
+    for (let i = 0; i < this.entries.length; i++) {
+      const entry = this.entries[i];
+
+      // Interpolação linear (lerp) para eliminar tremores na rotação e transições
+      entry.currentRotX = THREE.MathUtils.lerp(entry.currentRotX, entry.targetRotX, rotLerpAlpha);
+      entry.currentRotY = THREE.MathUtils.lerp(entry.currentRotY, entry.targetRotY, rotLerpAlpha);
+      entry.currentX = THREE.MathUtils.lerp(entry.currentX, entry.targetX, slideLerpAlpha);
+      entry.currentScale = THREE.MathUtils.lerp(
+        entry.currentScale,
+        entry.targetScale,
+        slideLerpAlpha,
+      );
+
+      entry.root.rotation.x = entry.currentRotX;
+      entry.root.rotation.y = entry.currentRotY;
+      entry.root.position.x = entry.currentX;
+      entry.root.position.y = 0.08 + Math.sin(this.elapsed * 1.45 + i * 1.7) * 0.075;
+      entry.root.scale.setScalar(entry.currentScale);
+
+      // Ocultar objetos já fora do ecrã para poupar GPU
+      if (i !== this.activeIndex && Math.abs(entry.currentX) > Showcase3D.OFFSCREEN_OFFSET_X * 0.94) {
+        entry.root.visible = false;
+      }
+
+      // Aplicar vista explodida nas sub-peças
+      for (const part of entry.explodeParts) {
+        part.object.position.lerpVectors(
+          part.restPos,
+          part.restPos.clone().add(part.explodeOffset),
+          this.currentExplode,
+        );
+      }
+
+      // Micro-animações internas distintas por escultura
+      if (entry.innerSpinGroup) {
+        entry.innerSpinGroup.rotation.y += (0.55 + i * 0.1) * dt;
+        entry.innerSpinGroup.rotation.x += 0.24 * dt;
+      }
+      if (entry.secondarySpinGroup) {
+        entry.secondarySpinGroup.rotation.y -= (0.34 - i * 0.05) * dt;
+        entry.secondarySpinGroup.rotation.z += 0.12 * dt;
+      }
+    }
+
+    this.dustPoints.rotation.y += 0.03 * dt;
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private handleResize(): void {
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+  }
+
+  public dispose(): void {
+    this.resizeObserver.disconnect();
+    const disposedTextures = new Set<THREE.Texture>();
+    this.scene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Points) {
+        obj.geometry.dispose();
+        const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of materials) {
+          if (mat instanceof THREE.MeshStandardMaterial) {
+            if (mat.roughnessMap) disposedTextures.add(mat.roughnessMap);
+            if (mat.bumpMap) disposedTextures.add(mat.bumpMap);
+          }
+          if (mat instanceof THREE.MeshBasicMaterial && mat.map) {
+            disposedTextures.add(mat.map);
+          }
+          mat.dispose();
+        }
+      }
+    });
+    for (const tex of disposedTextures) {
+      tex.dispose();
+    }
+    this.environmentRT.dispose();
+    this.pmremGenerator.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

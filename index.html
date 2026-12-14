@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="pt-PT">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Montra 3D — Controlo por Gestos</title>
+    <meta
+      name="description"
+      content="Montra interativa 3D com Three.js e MediaPipe HandLandmarker controlada por gestos da mão."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <!-- Three.js central showcase viewport -->
+      <div id="scene-container" class="scene-container" aria-label="Cena 3D interativa"></div>
+
+      <!-- Ambient vignette & top/bottom legibility gradient -->
+      <div class="stage-vignette" aria-hidden="true"></div>
+
+      <!-- Top HUD -->
+      <header class="hud-top">
+        <div class="brand-block">
+          <p class="eyebrow">
+            <span class="eyebrow-dot" id="accent-dot"></span>
+            <span>MONTRA 3D</span>
+            <span class="eyebrow-sep">/</span>
+            <span id="object-index" class="mono">01 · 03</span>
+          </p>
+          <h1 id="object-title" class="object-title">Giroscópio Armilar</h1>
+          <p id="object-subtitle" class="object-subtitle">Latão escovado, titânio e núcleo orbital</p>
+        </div>
+
+        <div class="status-cluster">
+          <div id="gesture-pill" class="gesture-pill" data-state="idle">
+            <span class="status-led" id="status-led"></span>
+            <span id="gesture-label" class="gesture-label">Câmara desativada</span>
+          </div>
+
+          <div id="cooldown-wrap" class="cooldown-wrap" aria-hidden="true">
+            <span class="cooldown-caption mono">COOLDOWN</span>
+            <div class="cooldown-track">
+              <div id="cooldown-fill" class="cooldown-fill"></div>
+            </div>
+          </div>
+
+          <button
+            id="btn-explode"
+            type="button"
+            class="hud-action-btn"
+            title="Vista explodida (E)"
+          >
+            <span>Explodir</span>
+          </button>
+
+          <button
+            id="btn-challenge"
+            type="button"
+            class="hud-action-btn"
+            title="Modo Desafio: alinhar o artefacto"
+          >
+            <span>Desafio</span>
+          </button>
+
+          <button
+            id="btn-mute"
+            type="button"
+            class="hud-action-btn"
+            aria-label="Silenciar som"
+            title="Ativar/silenciar som"
+          >
+            <span id="btn-mute-text">Som: ON</span>
+          </button>
+
+          <button
+            id="btn-toggle-camera"
+            type="button"
+            class="hud-action-btn"
+            aria-label="Ativar câmara"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+              <circle cx="12" cy="13" r="3" />
+            </svg>
+            <span id="btn-toggle-camera-text">Ativar câmara</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Challenge Mode HUD -->
+      <div id="challenge-hud" class="challenge-hud hidden" aria-live="polite">
+        <div class="challenge-stat">
+          <span class="challenge-label mono">PONTOS</span>
+          <strong id="challenge-score" class="mono">0</strong>
+        </div>
+        <div class="challenge-stat">
+          <span class="challenge-label mono">COMBO</span>
+          <strong id="challenge-combo" class="mono">×1</strong>
+        </div>
+        <div class="challenge-stat">
+          <span class="challenge-label mono">TEMPO</span>
+          <strong id="challenge-time" class="mono">45s</strong>
+        </div>
+        <div class="challenge-progress-wrap">
+          <span class="challenge-label mono">ALINHAMENTO</span>
+          <div class="challenge-track">
+            <div id="challenge-fill" class="challenge-fill"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Small mirrored camera preview in corner with hand landmarks overlay -->
+      <aside
+        id="preview-card"
+        class="preview-card"
+        data-active="false"
+        aria-label="Pré-visualização espelhada da câmara"
+      >
+        <div class="preview-header">
+          <span class="preview-dot"></span>
+          <span class="preview-title">Câmara espelhada</span>
+          <span id="hand-badge" class="preview-badge mono">OFF</span>
+        </div>
+
+        <div class="preview-viewport">
+          <video
+            id="camera-video"
+            class="preview-video"
+            autoplay
+            playsinline
+            muted
+          ></video>
+          <canvas id="landmark-canvas" class="preview-canvas"></canvas>
+
+          <div id="preview-placeholder" class="preview-placeholder">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2" />
+              <path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2" />
+              <path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8" />
+              <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+            </svg>
+            <span id="preview-placeholder-text">Sem sinal de vídeo</span>
+          </div>
+
+          <div id="swipe-flash" class="swipe-flash" aria-hidden="true"></div>
+        </div>
+
+        <div class="preview-metrics">
+          <div class="metric-row">
+            <span class="metric-label">Pinça 4↔8</span>
+            <span id="pinch-value" class="metric-value mono">—</span>
+          </div>
+          <div class="metric-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="pinch-threshold-mark" class="metric-threshold-mark" title="Limiar de pinça"></div>
+            <div id="pinch-fill" class="metric-fill"></div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Bottom HUD: selector + subtle gesture hints -->
+      <footer class="hud-bottom">
+        <div class="gesture-hints" aria-label="Guia de gestos">
+          <div class="hint-chip" id="hint-pinch">
+            <span class="hint-icon" aria-hidden="true">◎</span>
+            <span><strong>Pinça (4↔8)</strong> para rodar</span>
+          </div>
+          <div class="hint-chip" id="hint-swipe">
+            <span class="hint-icon" aria-hidden="true">⇄</span>
+            <span><strong>Mão aberta + deslize</strong> para alternar</span>
+          </div>
+        </div>
+
+        <nav class="object-nav" aria-label="Selecionar objeto 3D">
+          <button
+            id="btn-prev"
+            type="button"
+            class="nav-arrow"
+            aria-label="Objeto anterior"
+            title="Objeto anterior (←)"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+          </button>
+
+          <div id="object-pills" class="object-pills">
+            <button type="button" class="object-pill is-active" data-index="0">
+              <span class="pill-num mono">01</span>
+              <span class="pill-label">Armilar</span>
+            </button>
+            <button type="button" class="object-pill" data-index="1">
+              <span class="pill-num mono">02</span>
+              <span class="pill-label">Cristal</span>
+            </button>
+            <button type="button" class="object-pill" data-index="2">
+              <span class="pill-num mono">03</span>
+              <span class="pill-label">Toroidal</span>
+            </button>
+          </div>
+
+          <button
+            id="btn-next"
+            type="button"
+            class="nav-arrow"
+            aria-label="Próximo objeto"
+            title="Próximo objeto (→)"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m9 18 6-6-6-6" />
+            </svg>
+          </button>
+        </nav>
+
+        <div class="hud-bottom-right">
+          <button id="btn-reset-view" type="button" class="subtle-btn" title="Repor rotação (R)">
+            Repor ângulo
+          </button>
+        </div>
+      </footer>
+
+      <!-- Initial activation / error overlay -->
+      <div id="start-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="overlay-title">
+        <div class="overlay-card" id="overlay-card">
+          <div class="overlay-icon-wrap" id="overlay-icon-wrap" aria-hidden="true">
+            <svg id="icon-hand" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2" />
+              <path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2" />
+              <path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8" />
+              <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+            </svg>
+            <svg id="icon-warning" class="hidden" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+              <path d="M12 9v4" />
+              <path d="M12 17h.01" />
+            </svg>
+          </div>
+
+          <p id="overlay-kicker" class="overlay-kicker mono">CONTROLADO POR GESTOS</p>
+          <h2 id="overlay-title" class="overlay-title">Explore a montra com as mãos</h2>
+          <p id="overlay-description" class="overlay-description">
+            Ative a câmara para rodar os 3 objetos 3D através de pinça (polegar e indicador)
+            e alternar entre peças com um deslize rápido da mão aberta. Todo o processamento
+            decorre localmente no browser.
+          </p>
+
+          <div id="overlay-steps" class="overlay-steps">
+            <div class="overlay-step">
+              <span class="step-badge mono">01</span>
+              <div>
+                <strong>Pinça para rodar</strong>
+                <span>Aproxime os pontos 4 e 8 e mova a mão na horizontal ou vertical.</span>
+              </div>
+            </div>
+            <div class="overlay-step">
+              <span class="step-badge mono">02</span>
+              <div>
+                <strong>Deslize para alternar</strong>
+                <span>Abra a mão e deslize rápido para a esquerda ou direita (1s cooldown).</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="error-box" class="error-box hidden" role="alert">
+            <strong id="error-title" class="error-title">Permissão da câmara recusada</strong>
+            <p id="error-detail" class="error-detail"></p>
+            <p id="error-tip" class="error-tip"></p>
+          </div>
+
+          <div class="overlay-actions">
+            <button id="btn-start-camera" type="button" class="btn-primary">
+              <span class="btn-spinner hidden" id="btn-start-spinner" aria-hidden="true"></span>
+              <span id="btn-start-label">Ativar câmara</span>
+            </button>
+            <button id="btn-continue-manual" type="button" class="btn-secondary">
+              Continuar com rato
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Transient non-blocking error toast if camera fails later -->
+      <div id="toast" class="toast hidden" role="status" aria-live="polite">
+        <span id="toast-message"></span>
+        <button id="toast-close" type="button" class="toast-close" aria-label="Fechar aviso">×</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
