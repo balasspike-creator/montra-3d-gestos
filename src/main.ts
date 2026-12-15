@@ -24,6 +24,8 @@ function getElement<T extends Element>(id: string): T {
 }
 
 const appShell = getElement<HTMLDivElement>('app');
+const hudTopEl = document.querySelector<HTMLElement>('.hud-top') ?? appShell;
+const hudBottomEl = document.querySelector<HTMLElement>('.hud-bottom') ?? appShell;
 const sceneContainer = getElement<HTMLDivElement>('scene-container');
 const arcadeCanvas = getElement<HTMLCanvasElement>('arcade-canvas');
 const cameraVideo = getElement<HTMLVideoElement>('camera-video');
@@ -559,6 +561,25 @@ function setChallengeUIVisible(active: boolean): void {
   btnChallenge.classList.toggle('is-on', active);
   challengeHud.classList.toggle('hidden', !active);
   challengeHud.classList.remove('is-locking');
+  syncSafeArea();
+}
+
+/**
+ * Mede a interface real (varia com a resolução, quebras de linha, etc.) e:
+ * - publica as alturas em CSS (--hud-top-h / --hud-bottom-h) para posicionar painéis e avisos;
+ * - diz à cena 3D qual a faixa livre, para o objeto nunca ficar por baixo da interface.
+ */
+function syncSafeArea(): void {
+  const topH = hudTopEl.offsetHeight;
+  const bottomH = hudBottomEl.offsetHeight;
+  appShell.style.setProperty('--hud-top-h', `${topH}px`);
+  appShell.style.setProperty('--hud-bottom-h', `${bottomH}px`);
+
+  let safeTop = topH;
+  if (!challengeHud.classList.contains('hidden')) {
+    safeTop = Math.max(safeTop, challengeHud.offsetTop + challengeHud.offsetHeight + 8);
+  }
+  showcase.setSafeArea(safeTop, bottomH);
 }
 
 function toggleChallengeMode(): void {
@@ -938,6 +959,14 @@ cameraVideo.addEventListener('ended', () => {
 updateActiveObjectUI(SHOWCASE_ITEMS[0]);
 setOverlayToStart();
 updateControlsForMode('idle');
+
+// Reajustar a área livre sempre que a interface muda de tamanho
+const safeAreaObserver = new ResizeObserver(() => syncSafeArea());
+safeAreaObserver.observe(hudTopEl);
+safeAreaObserver.observe(hudBottomEl);
+safeAreaObserver.observe(challengeHud);
+safeAreaObserver.observe(appShell);
+syncSafeArea();
 
 function tick(nowMs: number): void {
   const dtSeconds = (nowMs - lastFrameTime) / 1000;

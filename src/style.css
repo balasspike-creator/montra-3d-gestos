@@ -327,7 +327,8 @@ body {
 
 .challenge-hud {
   position: absolute;
-  top: 96px;
+  /* Logo abaixo da barra de topo real (medida em JS); 96px é só o valor inicial */
+  top: calc(var(--hud-top-h, 96px) + 4px);
   left: 32px;
   z-index: 12;
   display: flex;
@@ -1325,16 +1326,21 @@ body {
 
 /* ---------- Toast ---------- */
 .toast {
+  /* Avisos logo acima da barra de baixo: não colidem com o título, o painel do
+     Desafio nem o placar do Modo Jogo, e deixam espaço para a câmara à direita */
   position: absolute;
-  top: 86px;
+  bottom: calc(var(--hud-bottom-h, 80px) + 14px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 40;
   display: inline-flex;
   align-items: center;
   gap: 12px;
+  width: max-content;
+  max-width: min(640px, calc(100vw - 600px));
   padding: 10px 16px;
-  border-radius: var(--radius-pill);
+  border-radius: 16px;
+  text-align: center;
   background: var(--surface-strong);
   border: 1px solid var(--border-strong);
   backdrop-filter: blur(18px);
@@ -1445,10 +1451,24 @@ button.air-hover {
   padding: 15px 24px;
 }
 
+/* No Modo Jogo a barra de baixo está escondida (mas mantém altura) */
+.app-shell.is-arcade .toast {
+  bottom: 28px;
+  max-width: min(640px, calc(100vw - 280px));
+}
+
 /* ---------- Responsive ---------- */
 @media (max-width: 960px) {
   .hud-top {
     padding: 18px 20px;
+  }
+
+  .challenge-hud {
+    left: 20px;
+  }
+
+  .toast {
+    max-width: max(260px, calc(100vw - 420px));
   }
 
   .hud-bottom {
@@ -1487,6 +1507,17 @@ button.air-hover {
 
   .status-cluster {
     justify-content: flex-start;
+  }
+
+  .toast {
+    max-width: calc(100vw - 32px);
+  }
+
+  .challenge-hud {
+    left: 12px;
+    right: 12px;
+    gap: 12px;
+    max-width: none;
   }
 
   .preview-card {

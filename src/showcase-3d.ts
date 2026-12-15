@@ -170,6 +170,17 @@ export class Showcase3D {
   private targetExplode = 0;
   private currentExplode = 0;
 
+  // Área livre entre a interface de cima e de baixo (px): o objeto é centrado e
+  // enquadrado nesta faixa para nunca ficar por baixo dos painéis.
+  private safeTopPx = 0;
+  private safeBottomPx = 0;
+  private viewportW = 1;
+  private viewportH = 1;
+  private currentFit = 1;
+  private currentShiftPx = 0;
+  /** Raio aproximado de cada objeto em repouso (unidades do mundo). */
+  private readonly entryRadius: number[] = [];
+
   // Modo Desafio: levar o marcador luminoso do objeto até à mira
   private challengeTarget: { x: number; y: number } | null = null;
   private readonly challengeTargetDir = new THREE.Vector3(0, 0, 1);
@@ -189,6 +200,7 @@ export class Showcase3D {
   private static readonly CHALLENGE_MARKER_RADIUS = 1.5;
   private static readonly CHALLENGE_COLOR = 0x3ee2a8;
 
+  private static readonly DEFAULT_ZOOM_Z = 6.2;
   private static readonly ROTATION_SENSITIVITY_X = 5.4;
   private static readonly ROTATION_SENSITIVITY_Y = 6.2;
   private static readonly MAX_TILT_X = 1.32;
@@ -417,8 +429,100 @@ export class Showcase3D {
       });
     }
 
+    // Medir o raio de cada objeto (em repouso) a partir do seu centro de rotação, para o
+    // enquadramento automático. Independente da rotação, ao contrário de uma bounding box.
+    const rootPos = new THREE.Vector3();
+    const partCenter = new THREE.Vector3();
+    const partScale = new THREE.Vector3();
+    for (const entry of this.entries) {
+      entry.root.updateMatrixWorld(true);
+      entry.root.getWorldPosition(rootPos);
+      let radius = 0;
+      entry.root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+        const sphere = mesh.geometry.boundingSphere;
+        if (!sphere) return;
+        partCenter.copy(sphere.center).applyMatrix4(mesh.matrixWorld);
+        mesh.getWorldScale(partScale);
+        const maxScale = Math.max(partScale.x, partScale.y, partScale.z);
+        radius = Math.max(radius, partCenter.distanceTo(rootPos) + sphere.radius * maxScale);
+      });
+      this.entryRadius.push(radius > 0 ? radius : 1.4);
+    }
+
+    this.viewportW = width;
+    this.viewportH = height;
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
+  }
+
+  /**
+   * Indica quantos píxeis a interface ocupa em cima e em baixo. O objeto passa a ser
+   * centrado na faixa livre e a câmara afasta-se o necessário para ele caber.
+   */
+  public setSafeArea(topPx: number, bottomPx: number): void {
+    this.safeTopPx = Math.max(0, topPx);
+    this.safeBottomPx = Math.max(0, bottomPx);
+  }
+
+  /** Calcula afastamento da câmara (fator) e deslocamento vertical (px) para a faixa livre. */
+  private computeFraming(): { fit: number; shiftPx: number } {
+    const h = this.viewportH;
+    // Limites para ecrãs muito baixos: nunca deixar a faixa encolher demasiado
+    const top = Math.min(this.safeTopPx, h * 0.42);
+    const bottom = Math.min(this.safeBottomPx, h * 0.32);
+    const bandFrac = Math.max(0.3, (h - top - bottom) / h);
+
+    // Raio do objeto + flutuação + folga (e o marcador do Desafio, que fica a 1.5)
+    // (+ afastamento das peças na vista explodida, que se afastam até ~0.65)
+    let radius = (this.entryRadius[this.activeIndex] ?? 1.4) + 0.15 + this.currentExplode * 0.65;
+    if (this.challengeTarget) {
+      // marcador + tamanho da mira (~0.3) + folga
+      radius = Math.max(radius, Showcase3D.CHALLENGE_MARKER_RADIUS + 0.45);
+    }
+    const halfTan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+    const aspect = this.viewportW / this.viewportH;
+    // Tem de caber na altura livre e também na largura (ecrãs estreitos / telemóvel)
+    const neededDistance = Math.max(
+      radius / (halfTan * bandFrac),
+      radius / (halfTan * aspect * 0.92),
+    );
+
+    return {
+      fit: Math.max(1, neededDistance / Showcase3D.DEFAULT_ZOOM_Z),
+      shiftPx: (top - bottom) * 0.5,
+    };
+  }
+
+  private applyFraming(slideLerpAlpha: number): void {
+    if (this.showcaseVisible) {
+      const { fit, shiftPx } = this.computeFraming();
+      this.currentFit = THREE.MathUtils.lerp(this.currentFit, fit, slideLerpAlpha);
+      this.currentShiftPx = THREE.MathUtils.lerp(this.currentShiftPx, shiftPx, slideLerpAlpha);
+    } else {
+      // Modo Jogo: câmara "pura" (a colisão da lâmina assume uma projeção sem desvio)
+      this.currentFit = 1;
+      this.currentShiftPx = 0;
+    }
+
+    this.camera.position.z = this.currentZoomZ * this.currentFit;
+
+    const hasOffset = this.camera.view !== null && this.camera.view.enabled;
+    if (Math.abs(this.currentShiftPx) > 0.5) {
+      // Deslocar a imagem para baixo (lens shift) sem mudar a perspetiva
+      this.camera.setViewOffset(
+        this.viewportW,
+        this.viewportH,
+        0,
+        -this.currentShiftPx,
+        this.viewportW,
+        this.viewportH,
+      );
+    } else if (hasOffset) {
+      this.camera.clearViewOffset();
+    }
   }
 
   private createAmbientDust(): THREE.Points {
@@ -977,7 +1081,8 @@ export class Showcase3D {
 
     // Zoom suave da câmara
     this.currentZoomZ = THREE.MathUtils.lerp(this.currentZoomZ, this.targetZoomZ, slideLerpAlpha);
-    this.camera.position.z = this.currentZoomZ;
+    // Zoom do utilizador × enquadramento automático na faixa livre do ecrã
+    this.applyFraming(slideLerpAlpha);
 
     // Vista explodida suave
     this.currentExplode = THREE.MathUtils.lerp(
@@ -1071,8 +1176,15 @@ export class Showcase3D {
   private handleResize(): void {
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
+    this.viewportW = width;
+    this.viewportH = height;
     this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
+    if (this.camera.view !== null && this.camera.view.enabled) {
+      // Manter o deslocamento coerente com o novo tamanho (atualiza a projeção)
+      this.camera.setViewOffset(width, height, 0, -this.currentShiftPx, width, height);
+    } else {
+      this.camera.updateProjectionMatrix();
+    }
     this.renderer.setSize(width, height);
   }
 
