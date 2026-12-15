@@ -561,25 +561,36 @@ function setChallengeUIVisible(active: boolean): void {
   btnChallenge.classList.toggle('is-on', active);
   challengeHud.classList.toggle('hidden', !active);
   challengeHud.classList.remove('is-locking');
-  syncSafeArea();
+  syncUiLayout();
 }
 
-/**
- * Mede a interface real (varia com a resolução, quebras de linha, etc.) e:
- * - publica as alturas em CSS (--hud-top-h / --hud-bottom-h) para posicionar painéis e avisos;
- * - diz à cena 3D qual a faixa livre, para o objeto nunca ficar por baixo da interface.
- */
-function syncSafeArea(): void {
-  const topH = hudTopEl.offsetHeight;
-  const bottomH = hudBottomEl.offsetHeight;
-  appShell.style.setProperty('--hud-top-h', `${topH}px`);
-  appShell.style.setProperty('--hud-bottom-h', `${bottomH}px`);
+// Escala da interface: o desenho de referência é 1440×860; abaixo disso os painéis
+// encolhem (os objetos 3D mantêm sempre o tamanho). Nunca abaixo de 62% para continuar legível.
+const UI_REFERENCE_W = 1440;
+const UI_REFERENCE_H = 860;
+const UI_MIN_SCALE = 0.62;
 
-  let safeTop = topH;
-  if (!challengeHud.classList.contains('hidden')) {
-    safeTop = Math.max(safeTop, challengeHud.offsetTop + challengeHud.offsetHeight + 8);
-  }
-  showcase.setSafeArea(safeTop, bottomH);
+/**
+ * - calcula a escala da interface (--ui-scale) a partir do tamanho da janela;
+ * - mede as barras já escaladas e publica --hud-top-h / --hud-bottom-h (px reais no ecrã)
+ *   para o painel do Desafio, os avisos e a pré-visualização da câmara se posicionarem.
+ */
+function syncUiLayout(): void {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  // Em ecrãs estreitos (< 960px) o layout já se reorganiza em coluna: aí só a altura conta,
+  // para não deixar botões minúsculos no telemóvel.
+  const byWidth = w >= 960 ? w / UI_REFERENCE_W : 1;
+  const scale = Math.min(1, Math.max(UI_MIN_SCALE, Math.min(byWidth, h / UI_REFERENCE_H)));
+  appShell.style.setProperty('--ui-scale', scale.toFixed(3));
+  // Janelas pequenas: painéis mais compactos (ex.: esconder a dica fixa do Desafio)
+  appShell.classList.toggle('ui-compact', scale < 0.8);
+
+  // getBoundingClientRect já inclui a escala (transform)
+  const topH = hudTopEl.getBoundingClientRect().bottom;
+  const bottomH = Math.max(0, h - hudBottomEl.getBoundingClientRect().top);
+  appShell.style.setProperty('--hud-top-h', `${Math.round(topH)}px`);
+  appShell.style.setProperty('--hud-bottom-h', `${Math.round(bottomH)}px`);
 }
 
 function toggleChallengeMode(): void {
@@ -960,13 +971,13 @@ updateActiveObjectUI(SHOWCASE_ITEMS[0]);
 setOverlayToStart();
 updateControlsForMode('idle');
 
-// Reajustar a área livre sempre que a interface muda de tamanho
-const safeAreaObserver = new ResizeObserver(() => syncSafeArea());
-safeAreaObserver.observe(hudTopEl);
-safeAreaObserver.observe(hudBottomEl);
-safeAreaObserver.observe(challengeHud);
-safeAreaObserver.observe(appShell);
-syncSafeArea();
+// Reajustar escala e posições sempre que a janela ou a interface mudam de tamanho
+const uiLayoutObserver = new ResizeObserver(() => syncUiLayout());
+uiLayoutObserver.observe(hudTopEl);
+uiLayoutObserver.observe(hudBottomEl);
+uiLayoutObserver.observe(challengeHud);
+uiLayoutObserver.observe(appShell);
+syncUiLayout();
 
 function tick(nowMs: number): void {
   const dtSeconds = (nowMs - lastFrameTime) / 1000;

@@ -645,7 +645,7 @@ body {
 /* ---------- Corner Camera Preview ---------- */
 .preview-card {
   position: absolute;
-  bottom: 96px;
+  bottom: calc(var(--hud-bottom-h, 80px) + 16px);
   right: 28px;
   z-index: 12;
   width: 248px;
@@ -1457,6 +1457,45 @@ button.air-hover {
   max-width: min(640px, calc(100vw - 280px));
 }
 
+/* ---------- Escala da interface ----------
+   --ui-scale (0.62–1) é calculado em main.ts a partir do tamanho da janela.
+   Cada painel encolhe a partir do seu canto, e as barras de topo/fundo ganham
+   largura proporcional (100% / escala) para, depois de escaladas, ocuparem a
+   largura toda sem quebras de linha extra. Os objetos 3D não são afetados. */
+.hud-top {
+  right: auto;
+  width: calc(100% / var(--ui-scale, 1));
+  transform: scale(var(--ui-scale, 1));
+  transform-origin: top left;
+}
+
+.hud-bottom {
+  right: auto;
+  width: calc(100% / var(--ui-scale, 1));
+  transform: scale(var(--ui-scale, 1));
+  transform-origin: bottom left;
+}
+
+.challenge-hud {
+  transform: scale(var(--ui-scale, 1));
+  transform-origin: top left;
+}
+
+.preview-card {
+  transform: scale(var(--ui-scale, 1));
+  transform-origin: bottom right;
+}
+
+.toast {
+  transform: translateX(-50%) scale(var(--ui-scale, 1));
+  transform-origin: bottom center;
+}
+
+.arcade-hud {
+  transform: translateX(-50%) scale(var(--ui-scale, 1));
+  transform-origin: top center;
+}
+
 /* ---------- Responsive ---------- */
 @media (max-width: 960px) {
   .hud-top {
@@ -1493,7 +1532,7 @@ button.air-hover {
 
   .preview-card {
     top: auto;
-    bottom: 140px;
+    bottom: calc(var(--hud-bottom-h, 124px) + 16px);
     right: 16px;
     width: 176px;
   }
@@ -1522,7 +1561,7 @@ button.air-hover {
 
   .preview-card {
     width: 144px;
-    bottom: 148px;
+    bottom: calc(var(--hud-bottom-h, 132px) + 16px);
     right: 12px;
   }
 
@@ -1537,4 +1576,10 @@ button.air-hover {
   .overlay-card {
     padding: 24px;
   }
+}
+
+/* Janelas pequenas (--ui-scale < 0.8): o objetivo do Desafio já é explicado no aviso
+   inicial, por isso a dica fixa sai para o painel ocupar menos espaço sobre o objeto */
+.app-shell.ui-compact .challenge-hint {
+  display: none;
 }
