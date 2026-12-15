@@ -70,6 +70,7 @@ const WRIST = 0;
 const THUMB_TIP = 4;
 const INDEX_PIP = 6;
 const INDEX_TIP = 8;
+const MIDDLE_MCP = 9;
 const MIDDLE_PIP = 10;
 const MIDDLE_TIP = 12;
 const RING_PIP = 14;
@@ -93,6 +94,48 @@ function isFingerExtended(
   const tip = landmarks[tipIdx];
   const pip = landmarks[pipIdx];
   return distance2D(tip, wrist) > distance2D(pip, wrist) * ratio;
+}
+
+function isFingerCurled(
+  landmarks: readonly HandLandmark[],
+  tipIdx: number,
+  pipIdx: number,
+  ratio = 1.0,
+): boolean {
+  const wrist = landmarks[WRIST];
+  return distance2D(landmarks[tipIdx], wrist) < distance2D(landmarks[pipIdx], wrist) * ratio;
+}
+
+/**
+ * Deteta o gesto "dedo do meio": só o dedo médio estendido, indicador/anelar/mindinho dobrados.
+ * O polegar é ignorado (as pessoas fazem o gesto com o polegar em várias posições).
+ * Usa rácios relativos ao tamanho da palma, por isso funciona a qualquer distância da câmara.
+ */
+export function isMiddleFingerGesture(landmarks: readonly HandLandmark[] | null): boolean {
+  if (!landmarks || landmarks.length < 21) return false;
+
+  const wrist = landmarks[WRIST];
+  const palmSize = distance2D(wrist, landmarks[MIDDLE_MCP]);
+  if (palmSize < 1e-3) return false;
+
+  const middleTipDist = distance2D(landmarks[MIDDLE_TIP], wrist);
+  const middleExtended =
+    isFingerExtended(landmarks, MIDDLE_TIP, MIDDLE_PIP, 1.18) && middleTipDist / palmSize > 1.55;
+  if (!middleExtended) return false;
+
+  const othersCurled =
+    isFingerCurled(landmarks, INDEX_TIP, INDEX_PIP, 1.0) &&
+    isFingerCurled(landmarks, RING_TIP, RING_PIP, 1.05) &&
+    isFingerCurled(landmarks, PINKY_TIP, PINKY_PIP, 1.05);
+  if (!othersCurled) return false;
+
+  // O médio tem de se destacar claramente das outras pontas
+  const maxOtherTip = Math.max(
+    distance2D(landmarks[INDEX_TIP], wrist),
+    distance2D(landmarks[RING_TIP], wrist),
+    distance2D(landmarks[PINKY_TIP], wrist),
+  );
+  return middleTipDist > maxOtherTip * 1.4;
 }
 
 function computeMirroredPalmCenter(landmarks: readonly HandLandmark[]): { x: number; y: number } {

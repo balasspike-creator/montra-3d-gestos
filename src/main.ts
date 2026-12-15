@@ -1,6 +1,12 @@
 import { AirPointer } from './air-pointer';
 import { ArcadeGame, type ArcadeStats, type FeverLevel } from './arcade-game';
-import { DEFAULT_GESTURE_CONFIG, GestureDetector, type SwipeDirection } from './gestures';
+import {
+  DEFAULT_GESTURE_CONFIG,
+  GestureDetector,
+  isMiddleFingerGesture,
+  type HandLandmark,
+  type SwipeDirection,
+} from './gestures';
 import { HandTracker, HandTrackerError, type CameraErrorInfo } from './hand-tracker';
 import { OneEuroFilter2D } from './one-euro-filter';
 import { SHOWCASE_ITEMS, Showcase3D, type ShowcaseItemMeta } from './showcase-3d';
@@ -102,6 +108,11 @@ const toastMessageEl = getElement<HTMLSpanElement>('toast-message');
 const toastCloseBtn = getElement<HTMLButtonElement>('toast-close');
 const airCursorEl = getElement<HTMLDivElement>('air-cursor');
 const airCursorProgressEl = getElement<SVGCircleElement>('air-cursor-progress');
+const rudeTimeoutEl = getElement<HTMLDivElement>('rude-timeout');
+const rudeCardEl = getElement<HTMLDivElement>('rude-card');
+const rudeMessageEl = getElement<HTMLParagraphElement>('rude-message');
+const rudeCountdownEl = getElement<HTMLSpanElement>('rude-countdown');
+const rudeFillEl = getElement<HTMLDivElement>('rude-fill');
 
 // Configurar marcador visual do limiar de pinça (escala 0..0.18)
 const PINCH_GAUGE_MAX = 0.18;
@@ -249,6 +260,91 @@ let challengeScore = 0;
 let challengeCombo = 1;
 let challengeRemainingSec = 45;
 let challengeLastMatchAt = 0;
+
+// Timeout por má educação (gesto do dedo do meio)
+const RUDE_HOLD_MS = 450; // tempo a manter o gesto para disparar (evita falsos positivos)
+const RUDE_GAP_TOLERANCE_MS = 200; // tolera frames isolados em que o gesto não é reconhecido
+const RUDE_BASE_TIMEOUT_MS = 10_000;
+const RUDE_REPEAT_EXTRA_MS = 5_000;
+const RUDE_MAX_TIMEOUT_MS = 30_000;
+const RUDE_MESSAGES = [
+  'A montra ficou ofendida e precisa de um momento para se recompor.',
+  'Outra vez?! Reincidência detetada. O castigo foi prolongado.',
+  'Isto já é pessoal. A montra vai fingir que não o conhece durante uns tempos.',
+];
+let rudeHoldStartMs: number | null = null;
+let rudeLastSeenMs = -Infinity;
+let rudeOffenses = 0;
+let rudeTimeoutStartMs = 0;
+let rudeTimeoutUntilMs = 0;
+let rudeLastCountdown = -1;
+
+function isRudeTimeoutActive(nowMs: number): boolean {
+  return nowMs < rudeTimeoutUntilMs;
+}
+
+function startRudeTimeout(nowMs: number): void {
+  rudeOffenses += 1;
+  const duration = Math.min(
+    RUDE_MAX_TIMEOUT_MS,
+    RUDE_BASE_TIMEOUT_MS + (rudeOffenses - 1) * RUDE_REPEAT_EXTRA_MS,
+  );
+  rudeTimeoutStartMs = nowMs;
+  rudeTimeoutUntilMs = nowMs + duration;
+  rudeLastCountdown = -1;
+  rudeMessageEl.textContent = RUDE_MESSAGES[Math.min(rudeOffenses, RUDE_MESSAGES.length) - 1];
+
+  // Congelar interação: esconder cursor no ar, largar lâmina e rotação
+  airPointer.hide();
+  handBladeVisible = false;
+  bladeFilter.reset();
+  if (arcade.isActive) arcade.clearBlade();
+  isDragging = false;
+  showcase.setUserInteracting(false);
+
+  rudeCardEl.classList.remove('is-shaking');
+  void rudeCardEl.offsetWidth; // reiniciar animação se reincidir durante o timeout
+  rudeCardEl.classList.add('is-shaking');
+  rudeTimeoutEl.classList.remove('is-hidden');
+  sound.playRudeBuzzer();
+}
+
+function endRudeTimeout(nowMs: number): void {
+  rudeTimeoutUntilMs = 0;
+  rudeHoldStartMs = null;
+  rudeTimeoutEl.classList.add('is-hidden');
+  rudeCardEl.classList.remove('is-shaking');
+  // Evitar cliques acidentais do cursor no ar logo a seguir
+  airPointer.pauseFor(600, nowMs);
+  showToast('Desculpas aceites. Os controlos estão de volta.');
+}
+
+/** Vigia o gesto em cada frame do detetor; dispara (ou prolonga) o timeout quando mantido. */
+function watchForRudeness(landmarks: readonly HandLandmark[] | null, nowMs: number): void {
+  if (isMiddleFingerGesture(landmarks)) {
+    if (rudeHoldStartMs === null || nowMs - rudeLastSeenMs > RUDE_GAP_TOLERANCE_MS) {
+      rudeHoldStartMs = nowMs;
+    }
+    rudeLastSeenMs = nowMs;
+    if (nowMs - rudeHoldStartMs >= RUDE_HOLD_MS) {
+      startRudeTimeout(nowMs);
+      rudeHoldStartMs = null; // exige novo gesto mantido para voltar a disparar
+    }
+  } else if (nowMs - rudeLastSeenMs > RUDE_GAP_TOLERANCE_MS) {
+    rudeHoldStartMs = null;
+  }
+}
+
+function updateRudeTimeoutUI(nowMs: number): void {
+  const remainingMs = Math.max(0, rudeTimeoutUntilMs - nowMs);
+  const total = Math.max(1, rudeTimeoutUntilMs - rudeTimeoutStartMs);
+  rudeFillEl.style.width = `${((remainingMs / total) * 100).toFixed(1)}%`;
+  const secs = Math.ceil(remainingMs / 1000);
+  if (secs !== rudeLastCountdown) {
+    rudeLastCountdown = secs;
+    rudeCountdownEl.textContent = String(secs);
+  }
+}
 
 function showToast(message: string): void {
   toastMessageEl.textContent = message;
@@ -709,6 +805,7 @@ sceneContainer.addEventListener('touchend', () => {
 
 // Atalhos de teclado
 window.addEventListener('keydown', (event: KeyboardEvent) => {
+  if (isRudeTimeoutActive(performance.now())) return;
   if (event.key === 'ArrowRight') {
     const meta = showcase.switchBySwipe('left');
     updateActiveObjectUI(meta);
@@ -747,6 +844,17 @@ function tick(nowMs: number): void {
     try {
       const detected = handTracker.detect(nowMs);
       if (detected !== undefined) {
+        watchForRudeness(detected, nowMs);
+      }
+      if (detected !== undefined && isRudeTimeoutActive(nowMs)) {
+        // Em castigo: só desenhar a mão (a vermelho) e ignorar todos os gestos
+        handTracker.drawLandmarks(detected, {
+          isPinching: false,
+          isOpenHand: false,
+          accentColor: '#f87171',
+          minimalMode: arcade.isActive,
+        });
+      } else if (detected !== undefined) {
         if (arcade.isActive) {
           const arcadeStats = arcade.getStats();
           const pinchNow =
@@ -869,8 +977,16 @@ function tick(nowMs: number): void {
     }
   }
 
+  // Timeout por má educação: congela jogo, desafio e cursor até a contagem terminar
+  const rudeActive = isRudeTimeoutActive(nowMs);
+  if (rudeActive) {
+    updateRudeTimeoutUI(nowMs);
+  } else if (rudeTimeoutUntilMs !== 0) {
+    endRudeTimeout(nowMs);
+  }
+
   // Atualizar cursor no ar a 60+ FPS (no Modo Jogo só aparece sobre botões como "Sair" ou no ecrã final)
-  if (mode === 'active') {
+  if (mode === 'active' && !rudeActive) {
     const suppressAirCursor = arcade.isActive && !arcade.getStats().gameOver;
     airPointer.update(nowMs, suppressAirCursor);
   }
@@ -881,7 +997,7 @@ function tick(nowMs: number): void {
     arcade.pushBladeSample(smooth.x, smooth.y, nowMs);
   }
 
-  if (challengeActive) {
+  if (challengeActive && !rudeActive) {
     challengeRemainingSec = Math.max(0, challengeRemainingSec - dtSeconds);
     challengeTimeEl.textContent = `${Math.ceil(challengeRemainingSec)}s`;
 
@@ -907,7 +1023,7 @@ function tick(nowMs: number): void {
     }
   }
 
-  if (arcade.isActive) {
+  if (arcade.isActive && !rudeActive) {
     arcade.update(dtSeconds, nowMs);
     syncArcadeHud(arcade.getStats());
   }

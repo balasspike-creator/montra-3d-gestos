@@ -156,6 +156,26 @@ export class SoundEngine {
     osc.stop(now + 0.4);
   }
 
+  /** Buzzer de "resposta errada" para o timeout por má educação. */
+  public playRudeBuzzer(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [0, 0.22].forEach((offset) => {
+      const start = now + offset;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(146.83, start);
+      gain.gain.setValueAtTime(0.07, start);
+      gain.gain.setValueAtTime(0.07, start + 0.16);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.19);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.2);
+    });
+  }
+
   public playGameOver(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;

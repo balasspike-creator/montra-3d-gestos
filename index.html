@@ -130,6 +130,24 @@
       </div>
     </div>
 
+    <!-- Timeout por má educação (gesto do dedo do meio) -->
+    <div id="rude-timeout" class="overlay-backdrop rude-timeout is-hidden" role="alertdialog" aria-modal="true"
+      aria-labelledby="rude-title" aria-describedby="rude-message">
+      <div id="rude-card" class="overlay-card rude-card">
+        <div class="rude-emoji" aria-hidden="true">🙅</div>
+        <p class="overlay-kicker is-error mono">TIMEOUT POR MÁ EDUCAÇÃO</p>
+        <h2 id="rude-title" class="overlay-title">Isso não se faz!</h2>
+        <p id="rude-message" class="overlay-description">
+          A montra ficou ofendida e precisa de um momento para se recompor.
+        </p>
+        <div class="rude-countdown mono" aria-live="polite"><span id="rude-countdown">10</span>s</div>
+        <div class="rude-track" aria-hidden="true">
+          <div id="rude-fill" class="rude-fill"></div>
+        </div>
+        <p class="rude-hint mono">Os controlos voltam quando a contagem terminar. Pense no que fez.</p>
+      </div>
+    </div>
+
     <!-- Challenge Mode HUD -->
     <div id="challenge-hud" class="challenge-hud hidden" aria-live="polite">
       <div class="challenge-stat">

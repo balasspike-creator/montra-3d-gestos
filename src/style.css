@@ -1034,6 +1034,69 @@ body {
   color: var(--text-secondary);
 }
 
+/* ---------- Timeout por má educação ---------- */
+.rude-timeout {
+  z-index: 35;
+  background: rgba(38, 6, 10, 0.66);
+}
+
+.rude-card {
+  text-align: center;
+  border-color: var(--danger-border);
+}
+
+.rude-card.is-shaking {
+  animation: rude-shake 0.5s ease;
+}
+
+.rude-emoji {
+  font-size: 3.2rem;
+  line-height: 1;
+  margin-bottom: 14px;
+}
+
+.rude-countdown {
+  margin-top: 20px;
+  font-size: 2.6rem;
+  font-weight: 500;
+  color: var(--danger);
+}
+
+.rude-track {
+  margin-top: 10px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.rude-fill {
+  height: 100%;
+  width: 100%;
+  background: var(--danger);
+  border-radius: inherit;
+}
+
+.rude-hint {
+  margin: 16px 0 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+@keyframes rude-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-10px) rotate(-1deg); }
+  40% { transform: translateX(9px) rotate(1deg); }
+  60% { transform: translateX(-6px); }
+  80% { transform: translateX(4px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rude-card.is-shaking {
+    animation: none;
+  }
+}
+
 .overlay-steps {
   margin: 22px 0 0;
   display: flex;
