@@ -1017,16 +1017,17 @@ function tick(nowMs: number): void {
             } else if (!isDragging) {
               showcase.setUserInteracting(false);
             }
+          }
 
-            // Aplicar alternância por deslize com cooldown de 1 segundo
-            if (gesture.swipe) {
-              const meta = showcase.switchBySwipe(gesture.swipe);
-              updateActiveObjectUI(meta);
-              sound.playSwitch(meta.index);
-              triggerSwipeFlash(gesture.swipe);
-              lastSwipeFeedbackDir = gesture.swipe;
-              lastSwipeFeedbackUntil = nowMs + 650;
-            }
+          // Alternância por deslize (com cooldown). Um deslize é intencional: aplica-se mesmo
+          // que a mão passe por cima de um botão, exceto se esse frame já resultou num clique.
+          if (gesture.swipe && !airResult.clickedButton) {
+            const meta = showcase.switchBySwipe(gesture.swipe);
+            updateActiveObjectUI(meta);
+            sound.playSwitch(meta.index);
+            triggerSwipeFlash(gesture.swipe);
+            lastSwipeFeedbackDir = gesture.swipe;
+            lastSwipeFeedbackUntil = nowMs + 650;
           }
 
           // Atualizar indicadores da pré-visualização
@@ -1068,7 +1069,7 @@ function tick(nowMs: number): void {
         }
       }
 
-      // Atualizar barra de cooldown (1s) apenas fora do Modo Jogo
+      // Atualizar barra de cooldown do deslize apenas fora do Modo Jogo
       if (!arcade.isActive && gestureDetector.config.swipeCooldownMs > 0) {
         const remaining = gestureDetector.getCooldownRemainingMs(nowMs);
         cooldownWrap.classList.toggle('is-cooling', remaining > 0);

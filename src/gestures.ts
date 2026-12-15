@@ -33,13 +33,18 @@ export interface GestureConfig {
 export const DEFAULT_GESTURE_CONFIG: GestureConfig = {
   pinchThreshold: 0.06,
   pinchReleaseThreshold: 0.082,
-  swipeCooldownMs: 1000,
-  swipeMinDistance: 0.145,
-  swipeMinVelocity: 0.9,
-  swipeWindowMs: 260,
-  swipeMinDurationMs: 65,
+  swipeCooldownMs: 700,
+  swipeMinDistance: 0.11,
+  swipeMinVelocity: 0.65,
+  swipeWindowMs: 340,
+  swipeMinDurationMs: 50,
   postPinchGuardMs: 220,
 };
+
+/** Tolerância a frames em que a mão deixa de parecer aberta (desfoque de movimento). */
+const SWIPE_OPEN_HAND_GRACE_MS = 160;
+/** O deslize tem de ser mais horizontal que vertical por este fator. */
+const SWIPE_HORIZONTAL_RATIO = 1.1;
 
 export interface GestureSnapshot {
   handDetected: boolean;
@@ -156,6 +161,7 @@ export class GestureDetector {
   private lastPinchAnchor: { x: number; y: number } | null = null;
   private lastPinchActiveMs = -Infinity;
   private lastSwipeMs = -Infinity;
+  private lastSwipeReadyMs = -Infinity;
   private palmHistory: PalmSample[] = [];
 
   constructor(config: Partial<GestureConfig> = {}) {
@@ -250,9 +256,21 @@ export class GestureDetector {
       middleOpen &&
       extendedCount >= 3;
 
+    // Para deslizar basta uma mão "quase aberta" (≥ 2 dedos estendidos, sem pinça):
+    // com movimento rápido o detetor costuma perder um ou dois dedos. Apontar só com
+    // o indicador (cursor no ar) continua a não contar.
+    const swipeReadyNow =
+      !isPinching &&
+      pinchDistance > this.config.pinchReleaseThreshold &&
+      extendedCount >= 2;
+    if (swipeReadyNow) {
+      this.lastSwipeReadyMs = nowMs;
+    }
+
     let swipe: SwipeDirection | null = null;
     const canSwipe =
-      isOpenHand &&
+      !isPinching &&
+      nowMs - this.lastSwipeReadyMs <= SWIPE_OPEN_HAND_GRACE_MS &&
       cooldownRemainingMs <= 0 &&
       nowMs - this.lastPinchActiveMs > this.config.postPinchGuardMs;
 
@@ -313,7 +331,7 @@ export class GestureDetector {
       if (
         absDx >= this.config.swipeMinDistance &&
         velocityX >= this.config.swipeMinVelocity &&
-        absDx > absDy * 1.35
+        absDx > absDy * SWIPE_HORIZONTAL_RATIO
       ) {
         return dx > 0 ? 'right' : 'left';
       }

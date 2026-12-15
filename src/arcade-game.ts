@@ -123,8 +123,9 @@ const POINTS_BY_KIND: Partial<Record<TargetKind, number>> = {
 // Bombas mais justas
 const BOMB_GRACE_SEC = 4; // sem bombas nos primeiros segundos da ronda
 const MAX_ACTIVE_BOMBS = 2;
-const BOMB_HIT_SCALE = 0.75; // área de colisão mais pequena que a visual (alvos normais: 1.28)
-const BOMB_MIN_BLADE_SPEED = 0.9; // alturas de ecrã/s: dedo parado ou lento não rebenta bombas
+const BOMB_HIT_SCALE = 1.0; // colisão igual ao corpo da bomba (alvos normais têm margem extra: 1.28)
+const BOMB_MIN_BLADE_SPEED = 0.35; // alturas de ecrã/s: só ignora um dedo praticamente parado
+const BLADE_SPEED_WINDOW_MS = 120; // janela para medir a velocidade (suaviza o ritmo da câmara)
 
 // Boss
 const BOSS_MAX_HP = 10;
@@ -218,7 +219,6 @@ export class ArcadeGame {
   private pendingSamples: BladeSample[] = [];
   private lastBladeNormX: number | null = null;
   private lastBladeNormY: number | null = null;
-  private lastBladeT: number | null = null;
   /** A lâmina está dentro do Boss: cada golpe exige entrar de novo (não vale "esfregar"). */
   private bladeInsideBoss = false;
   private pointerActive = false;
@@ -614,7 +614,6 @@ export class ArcadeGame {
     this.pendingSamples = [];
     this.lastBladeNormX = null;
     this.lastBladeNormY = null;
-    this.lastBladeT = null;
     this.bladeInsideBoss = false;
     this.pointerActive = false;
     this.popups = [];
@@ -665,7 +664,6 @@ export class ArcadeGame {
     this.pointerActive = false;
     this.lastBladeNormX = null;
     this.lastBladeNormY = null;
-    this.lastBladeT = null;
     this.bladeInsideBoss = false;
     this.pendingSamples.length = 0;
     this.strokeSliceCount = 0;
@@ -880,12 +878,35 @@ export class ArcadeGame {
     return n;
   }
 
+  /**
+   * Velocidade média da lâmina (alturas de ecrã/s) nos últimos BLADE_SPEED_WINDOW_MS,
+   * medida sobre o rasto. Uma janela evita que a cadência da câmara (~28 FPS) faça
+   * um corte rápido parecer lento em frames isolados.
+   */
+  private recentBladeSpeed(nowMs: number, aspect: number): number {
+    const n = this.trail.length;
+    if (n < 2) return 0;
+    const windowStart = nowMs - BLADE_SPEED_WINDOW_MS;
+    let pathLen = 0;
+    let oldestT = this.trail[n - 1].t;
+    for (let i = n - 1; i > 0; i--) {
+      const p = this.trail[i - 1];
+      if (p.t < windowStart) break;
+      const q = this.trail[i];
+      pathLen += Math.hypot((q.x - p.x) * aspect, q.y - p.y);
+      oldestT = p.t;
+    }
+    const spanSec = Math.max(0.016, (this.trail[n - 1].t - oldestT) / 1000);
+    return pathLen / spanSec;
+  }
+
   private processSweptCollisions(nowMs: number): void {
     if (this.pendingSamples.length === 0) return;
 
     const aspect = Math.max(0.4, this.camera.aspect || 1);
     const halfFovTan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     let slicedInThisBatch = 0;
+    const bladeSpeed = this.recentBladeSpeed(nowMs, aspect);
 
     for (let sIdx = 0; sIdx < this.pendingSamples.length; sIdx++) {
       const curr = this.pendingSamples[sIdx];
@@ -896,9 +917,6 @@ export class ArcadeGame {
       const dx = bx - ax;
       const dy = by - ay;
       const cutAngle = Math.hypot(dx, dy) > 1e-4 ? Math.atan2(-dy, dx) : 0;
-      // Velocidade da lâmina neste segmento (alturas de ecrã por segundo)
-      const segDtSec = this.lastBladeT !== null ? Math.max(0.001, (curr.t - this.lastBladeT) / 1000) : 0;
-      const bladeSpeed = segDtSec > 0 ? Math.hypot(dx * aspect, dy) / segDtSec : 0;
 
       for (let i = 0; i < this.targetPool.length; i++) {
         const t = this.targetPool[i];
@@ -957,7 +975,6 @@ export class ArcadeGame {
 
       this.lastBladeNormX = bx;
       this.lastBladeNormY = by;
-      this.lastBladeT = curr.t;
     }
 
     this.pendingSamples.length = 0;
