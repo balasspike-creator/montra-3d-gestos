@@ -170,9 +170,24 @@ export class Showcase3D {
   private targetExplode = 0;
   private currentExplode = 0;
 
+  // Modo Desafio: levar o marcador luminoso do objeto até à mira
   private challengeTarget: { x: number; y: number } | null = null;
-  private readonly challengeHalo: THREE.Group;
-  private readonly challengeRingMat: THREE.MeshBasicMaterial;
+  private readonly challengeTargetDir = new THREE.Vector3(0, 0, 1);
+  private readonly challengeGroup: THREE.Group;
+  private readonly challengeBeacon: THREE.Group;
+  private readonly challengeBeaconMat: THREE.MeshBasicMaterial;
+  private readonly challengeReticle: THREE.Group;
+  private readonly challengeReticleMat: THREE.MeshBasicMaterial;
+  private readonly challengeLockFill: THREE.Mesh;
+  private readonly challengeLockMat: THREE.MeshBasicMaterial;
+  private readonly challengeGuideGeo: THREE.BufferGeometry;
+  private readonly challengeGuidePositions = new Float32Array(6);
+  private challengeSuccessPulse = 0;
+  private readonly _euler = new THREE.Euler();
+  private readonly _dirA = new THREE.Vector3();
+  private readonly _dirB = new THREE.Vector3();
+  private static readonly CHALLENGE_MARKER_RADIUS = 1.5;
+  private static readonly CHALLENGE_COLOR = 0x3ee2a8;
 
   private static readonly ROTATION_SENSITIVITY_X = 5.4;
   private static readonly ROTATION_SENSITIVITY_Y = 6.2;
@@ -290,26 +305,68 @@ export class Showcase3D {
     this.dustMaterial = this.dustPoints.material as THREE.PointsMaterial;
     this.scene.add(this.dustPoints);
 
-    // Indicador visual do Modo Desafio (alvo de alinhamento)
-    this.challengeHalo = new THREE.Group();
-    this.challengeRingMat = new THREE.MeshBasicMaterial({
-      color: 0x3ee2a8,
-      transparent: true,
-      opacity: 0.72,
-      side: THREE.DoubleSide,
+    // Indicadores do Modo Desafio: marcador preso ao objeto, mira alvo e linha-guia.
+    // Desenhados por cima de tudo (depthTest off) para nunca ficarem escondidos.
+    const overlayMat = (color: number, opacity: number): THREE.MeshBasicMaterial =>
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity,
+        depthTest: false,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+      });
+
+    this.challengeGroup = new THREE.Group();
+    this.challengeGroup.visible = false;
+
+    this.challengeBeaconMat = overlayMat(0xe0fbff, 1);
+    const beaconGlowMat = overlayMat(0x7ef2ff, 0.28);
+    this.challengeBeacon = new THREE.Group();
+    this.challengeBeacon.add(
+      new THREE.Mesh(new THREE.SphereGeometry(0.07, 16, 12), this.challengeBeaconMat),
+      new THREE.Mesh(new THREE.SphereGeometry(0.15, 16, 12), beaconGlowMat),
+    );
+
+    this.challengeReticleMat = overlayMat(Showcase3D.CHALLENGE_COLOR, 0.9);
+    this.challengeLockMat = overlayMat(Showcase3D.CHALLENGE_COLOR, 0.5);
+    this.challengeReticle = new THREE.Group();
+    this.challengeReticle.add(new THREE.Mesh(new THREE.RingGeometry(0.2, 0.222, 48), this.challengeReticleMat));
+    const tickGeo = new THREE.PlaneGeometry(0.09, 0.014);
+    for (let i = 0; i < 4; i++) {
+      const tick = new THREE.Mesh(tickGeo, this.challengeReticleMat);
+      const angle = (i / 4) * Math.PI * 2;
+      tick.position.set(Math.cos(angle) * 0.29, Math.sin(angle) * 0.29, 0);
+      tick.rotation.z = angle;
+      this.challengeReticle.add(tick);
+    }
+    this.challengeLockFill = new THREE.Mesh(new THREE.CircleGeometry(0.19, 40), this.challengeLockMat);
+    this.challengeLockFill.scale.setScalar(0.001);
+    this.challengeReticle.add(this.challengeLockFill);
+
+    this.challengeGuideGeo = new THREE.BufferGeometry();
+    this.challengeGuideGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.challengeGuidePositions, 3),
+    );
+    const guide = new THREE.LineSegments(
+      this.challengeGuideGeo,
+      new THREE.LineBasicMaterial({
+        color: Showcase3D.CHALLENGE_COLOR,
+        transparent: true,
+        opacity: 0.35,
+        depthTest: false,
+        depthWrite: false,
+      }),
+    );
+    guide.frustumCulled = false;
+
+    this.challengeGroup.add(guide, this.challengeReticle, this.challengeBeacon);
+    this.challengeGroup.traverse((obj) => {
+      obj.renderOrder = 20;
     });
-    const targetRing = new THREE.Mesh(
-      new THREE.RingGeometry(1.72, 1.76, 64),
-      this.challengeRingMat,
-    );
-    const targetCross = new THREE.Mesh(
-      new THREE.RingGeometry(0.18, 0.22, 24),
-      this.challengeRingMat,
-    );
-    targetCross.position.z = 1.74;
-    this.challengeHalo.add(targetRing, targetCross);
-    this.challengeHalo.visible = false;
-    this.scene.add(this.challengeHalo);
+    this.scene.add(this.challengeGroup);
 
     // Construir os 3 objetos 3D distintos
     const brushedMap = createBrushedTexture(3);
@@ -757,15 +814,55 @@ export class Showcase3D {
     );
   }
 
+  /**
+   * Direção (no espaço do mundo) do marcador do objeto para uma dada rotação.
+   * Usa a mesma ordem Euler (XYZ) que o objeto, por isso é sempre coerente com o que se vê.
+   * Com |rotX| < π/2 cada direção corresponde a uma única rotação.
+   */
+  private directionFromRotation(rotX: number, rotY: number, out: THREE.Vector3): THREE.Vector3 {
+    this._euler.set(rotX, rotY, 0, 'XYZ');
+    return out.set(0, 0, 1).applyEuler(this._euler);
+  }
+
   public setChallengeTarget(rotX: number, rotY: number): void {
     this.challengeTarget = { x: rotX, y: rotY };
-    this.challengeHalo.rotation.set(rotX, rotY, 0);
-    this.challengeHalo.visible = true;
+    this.directionFromRotation(rotX, rotY, this.challengeTargetDir);
+    this.setChallengeLockProgress(0);
+  }
+
+  /**
+   * Escolhe uma nova mira virada para a câmara e afastada (≥ ~57°) da posição atual,
+   * para obrigar a rodar o objeto a sério.
+   */
+  public spawnChallengeTarget(): void {
+    const entry = this.entries[this.activeIndex];
+    if (entry) {
+      this.directionFromRotation(entry.currentRotX, entry.currentRotY, this._dirA);
+    } else {
+      this._dirA.set(0, 0, 1);
+    }
+    let rotX = 0;
+    let rotY = 0;
+    for (let attempt = 0; attempt < 16; attempt++) {
+      rotX = (Math.random() * 2 - 1) * 0.95;
+      rotY = (Math.random() * 2 - 1) * 1.15;
+      this.directionFromRotation(rotX, rotY, this._dirB);
+      if (this._dirA.angleTo(this._dirB) >= 1.0) break;
+    }
+    this.setChallengeTarget(rotX, rotY);
   }
 
   public clearChallengeTarget(): void {
     this.challengeTarget = null;
-    this.challengeHalo.visible = false;
+    this.challengeGroup.visible = false;
+  }
+
+  /** Ângulo (rad) entre o marcador do objeto ativo e a mira. π quando não há desafio. */
+  public getAlignmentAngle(): number {
+    const entry = this.entries[this.activeIndex];
+    if (!this.challengeTarget || !entry) return Math.PI;
+    this.directionFromRotation(entry.currentRotX, entry.currentRotY, this._dirA);
+    return this._dirA.angleTo(this.challengeTargetDir);
   }
 
   /**
@@ -773,14 +870,56 @@ export class Showcase3D {
    */
   public getAlignmentProgress(): number {
     if (!this.challengeTarget) return 0;
-    const entry = this.entries[this.activeIndex];
-    if (!entry) return 0;
+    return THREE.MathUtils.clamp(1 - this.getAlignmentAngle() / (Math.PI * 0.6), 0, 1);
+  }
 
-    const dx = Math.abs(entry.currentRotX - this.challengeTarget.x);
-    const rawDy = Math.abs(entry.currentRotY - this.challengeTarget.y) % (Math.PI * 2);
-    const dy = Math.min(rawDy, Math.PI * 2 - rawDy);
-    const dist = Math.hypot(dx, dy);
-    return THREE.MathUtils.clamp(1 - dist / 0.85, 0, 1);
+  /** Enche o disco interior da mira (0..1) enquanto o marcador está "trancado". */
+  public setChallengeLockProgress(progress: number): void {
+    const p = THREE.MathUtils.clamp(progress, 0, 1);
+    this.challengeLockFill.scale.setScalar(Math.max(0.001, p));
+    this.challengeLockMat.opacity = 0.25 + p * 0.45;
+  }
+
+  /** Pulso visual de sucesso na mira. */
+  public pulseChallengeSuccess(): void {
+    this.challengeSuccessPulse = 1;
+  }
+
+  private updateChallengeVisuals(dt: number): void {
+    const entry = this.entries[this.activeIndex];
+    if (!this.challengeTarget || !this.showcaseVisible || !entry) {
+      this.challengeGroup.visible = false;
+      return;
+    }
+    this.challengeGroup.visible = true;
+
+    const radius = Showcase3D.CHALLENGE_MARKER_RADIUS * entry.currentScale;
+    const center = entry.root.position;
+
+    // Marcador preso à frente do objeto (segue a rotação real)
+    this.directionFromRotation(entry.currentRotX, entry.currentRotY, this._dirA);
+    this.challengeBeacon.position.copy(center).addScaledVector(this._dirA, radius);
+    // Mais ténue quando está do lado de trás do objeto
+    this.challengeBeaconMat.opacity = this._dirA.z >= 0 ? 1 : 0.35;
+
+    // Mira virada para a câmara
+    this.challengeSuccessPulse = Math.max(0, this.challengeSuccessPulse - dt * 2.5);
+    this.challengeReticle.position.copy(center).addScaledVector(this.challengeTargetDir, radius);
+    this.challengeReticle.quaternion.copy(this.camera.quaternion);
+    this.challengeReticle.scale.setScalar(
+      1 + this.challengeSuccessPulse * 0.8 + Math.sin(this.elapsed * 4) * 0.04,
+    );
+    this.challengeReticleMat.opacity = 0.9 - this.challengeSuccessPulse * 0.5;
+
+    // Linha-guia entre o marcador e a mira
+    const g = this.challengeGuidePositions;
+    g[0] = this.challengeBeacon.position.x;
+    g[1] = this.challengeBeacon.position.y;
+    g[2] = this.challengeBeacon.position.z;
+    g[3] = this.challengeReticle.position.x;
+    g[4] = this.challengeReticle.position.y;
+    g[5] = this.challengeReticle.position.z;
+    (this.challengeGuideGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
   }
 
   /**
@@ -866,7 +1005,13 @@ export class Showcase3D {
     if (this.showcaseVisible) {
       // Rotação ambiente suave quando o utilizador não está a rodar há mais de 1.4s
       const active = this.entries[this.activeIndex];
-      if (active && !this.isUserInteracting && this.elapsed - this.lastUserInteractionAt > 1.4) {
+      // (desligada no Modo Desafio para o objeto não fugir da mira sozinho)
+      if (
+        active &&
+        !this.challengeTarget &&
+        !this.isUserInteracting &&
+        this.elapsed - this.lastUserInteractionAt > 1.4
+      ) {
         active.targetRotY += 0.28 * dt;
       }
 
@@ -910,6 +1055,8 @@ export class Showcase3D {
         }
       }
     }
+
+    this.updateChallengeVisuals(dt);
 
     // Acelerar partículas em suspensão no Modo Febre
     const dustSpeed = 1 + this.currentFeverLevel * 2.4;

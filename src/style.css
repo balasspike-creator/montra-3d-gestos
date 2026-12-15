@@ -379,6 +379,47 @@ body {
   transition: width 0.08s linear;
 }
 
+.challenge-hud {
+  flex-wrap: wrap;
+  max-width: min(560px, calc(100vw - 64px));
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.challenge-hud.is-locking {
+  border-color: rgba(62, 226, 168, 0.85);
+  box-shadow: 0 0 22px rgba(62, 226, 168, 0.28);
+}
+
+.challenge-hint {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.challenge-feedback {
+  position: absolute;
+  left: 18px;
+  top: calc(100% + 8px);
+  font-size: 0.95rem;
+  font-weight: 500;
+  color: var(--pinch);
+  text-shadow: 0 0 12px rgba(62, 226, 168, 0.6);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.challenge-feedback.is-show {
+  animation: challenge-feedback-pop 1.1s ease-out forwards;
+}
+
+@keyframes challenge-feedback-pop {
+  0% { opacity: 0; transform: translateY(6px) scale(0.92); }
+  15% { opacity: 1; transform: translateY(0) scale(1.06); }
+  70% { opacity: 1; transform: translateY(-4px) scale(1); }
+  100% { opacity: 0; transform: translateY(-10px); }
+}
+
 .arcade-hud {
   position: absolute;
   top: 20px;
@@ -1049,10 +1090,52 @@ body {
   animation: rude-shake 0.5s ease;
 }
 
-.rude-emoji {
-  font-size: 3.2rem;
-  line-height: 1;
-  margin-bottom: 14px;
+.rude-emblem {
+  width: 96px;
+  height: 96px;
+  margin: 0 auto 16px;
+  color: var(--danger);
+  filter: drop-shadow(0 0 8px rgba(248, 113, 113, 0.55));
+}
+
+.rude-emblem svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.rude-emblem-orbit {
+  opacity: 0.6;
+  transform-origin: 48px 48px;
+  animation: rude-orbit 9s linear infinite;
+}
+
+.rude-emblem-brackets {
+  opacity: 0.45;
+}
+
+.rude-emblem-hex {
+  animation: rude-pulse 1.6s ease-in-out infinite;
+}
+
+.rude-emblem-scan {
+  opacity: 0.7;
+  animation: rude-scan 2.2s ease-in-out infinite;
+}
+
+@keyframes rude-orbit {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes rude-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@keyframes rude-scan {
+  0%, 100% { transform: translateY(-24px); opacity: 0; }
+  15%, 85% { opacity: 0.7; }
+  50% { transform: translateY(24px); }
 }
 
 .rude-countdown {
@@ -1092,7 +1175,10 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rude-card.is-shaking {
+  .rude-card.is-shaking,
+  .rude-emblem-orbit,
+  .rude-emblem-hex,
+  .rude-emblem-scan {
     animation: none;
   }
 }

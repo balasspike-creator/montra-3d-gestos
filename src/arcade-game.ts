@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { splitGeometryByXZPlane, type SplitHalves } from './split-geometry';
 
 export type TargetKind = 'crystal' | 'orb' | 'gold' | 'bomb' | 'ice' | 'heart' | 'boss';
 export type FeverLevel = 0 | 1 | 2;
@@ -40,10 +41,17 @@ interface PooledTarget {
   maxHp: number;
   lastHitMs: number;
   active: boolean;
+  // Estado exclusivo do Boss (ignorado nos restantes alvos)
+  bossPhase: 'rise' | 'hover' | 'escape';
+  bossHoverSec: number;
+  bossClock: number;
+  bossSeed: number;
 }
 
 interface PooledHalf {
   group: THREE.Group;
+  shell: THREE.Mesh;
+  cap: THREE.Mesh;
   shellMat: THREE.MeshStandardMaterial;
   capMat: THREE.MeshBasicMaterial;
   velocity: THREE.Vector3;
@@ -105,6 +113,26 @@ const RIBBON_POINTS = 18;
 const TRAIL_LIFETIME_MS = 170;
 const BLADE_WORLD_Z = 2.0;
 
+/** Pontos base por alvo normal (multiplicados pelo combo). */
+const POINTS_BY_KIND: Partial<Record<TargetKind, number>> = {
+  orb: 100,
+  crystal: 150,
+  gold: 300,
+};
+
+// Bombas mais justas
+const BOMB_GRACE_SEC = 4; // sem bombas nos primeiros segundos da ronda
+const MAX_ACTIVE_BOMBS = 2;
+const BOMB_HIT_SCALE = 0.75; // área de colisão mais pequena que a visual (alvos normais: 1.28)
+const BOMB_MIN_BLADE_SPEED = 0.9; // alturas de ecrã/s: dedo parado ou lento não rebenta bombas
+
+// Boss
+const BOSS_MAX_HP = 10;
+const BOSS_SPAWN_AT_SEC = 24; // aparece quando faltam 24 s
+const BOSS_HOVER_SEC = 13; // tempo a pairar antes de fugir
+const BOSS_HIT_COOLDOWN_MS = 90;
+const BOSS_POINTS = 2000;
+
 function vibrate(pattern: number | number[]): void {
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -152,8 +180,8 @@ export class ArcadeGame {
   private readonly heartGeo: THREE.ExtrudeGeometry;
   private readonly bossGeo = new THREE.OctahedronGeometry(0.86, 0);
   private readonly bossRingGeo = new THREE.TorusGeometry(1.1, 0.04, 10, 40);
-  private readonly halfShellGeo = new THREE.SphereGeometry(0.39, 14, 9, 0, Math.PI * 2, 0, Math.PI * 0.5);
-  private readonly halfCapGeo = new THREE.CircleGeometry(0.39, 14);
+  /** Metades pré-cortadas com a forma real de cada alvo. */
+  private readonly halfGeos: Record<TargetKind, SplitHalves>;
   private readonly flashGeo = new THREE.PlaneGeometry(1.9, 0.11);
   private readonly shardGeo = new THREE.TetrahedronGeometry(0.095, 0);
   private readonly tipGlowGeo = new THREE.CircleGeometry(0.11, 16);
@@ -190,6 +218,9 @@ export class ArcadeGame {
   private pendingSamples: BladeSample[] = [];
   private lastBladeNormX: number | null = null;
   private lastBladeNormY: number | null = null;
+  private lastBladeT: number | null = null;
+  /** A lâmina está dentro do Boss: cada golpe exige entrar de novo (não vale "esfregar"). */
+  private bladeInsideBoss = false;
   private pointerActive = false;
   private popups: FloatingText[] = [];
 
@@ -234,9 +265,6 @@ export class ArcadeGame {
       // Ignorar caso localStorage esteja bloqueado
     }
 
-    // Orientar a tampa circular do hemisfério para fechar a face plana do corte
-    this.halfCapGeo.rotateX(Math.PI * 0.5);
-
     // Geometria 3D de coração para o power-up de vida extra
     const heartShape = new THREE.Shape();
     heartShape.moveTo(0, -0.26);
@@ -253,6 +281,21 @@ export class ArcadeGame {
       bevelThickness: 0.04,
     });
     this.heartGeo.center();
+
+    // Pré-cortar cada modelo ao meio (uma vez) para as metades terem a forma certa
+    const bossScaledGeo = this.bossGeo.clone();
+    bossScaledGeo.scale(0.92, 1.18, 0.92); // igual à escala do núcleo do Boss
+    const crystalHalves = splitGeometryByXZPlane(this.crystalGeo);
+    this.halfGeos = {
+      orb: splitGeometryByXZPlane(this.orbGeo),
+      crystal: crystalHalves,
+      ice: crystalHalves,
+      gold: splitGeometryByXZPlane(this.goldGeo),
+      bomb: splitGeometryByXZPlane(this.bombGeo),
+      heart: splitGeometryByXZPlane(this.heartGeo),
+      boss: splitGeometryByXZPlane(bossScaledGeo),
+    };
+    bossScaledGeo.dispose();
 
     // Materiais leves (sem transmission nem clearcoat)
     const bombMat = new THREE.MeshStandardMaterial({
@@ -349,14 +392,16 @@ export class ArcadeGame {
         opacity: 0.95,
         side: THREE.DoubleSide,
       });
-      const shell = new THREE.Mesh(this.halfShellGeo, shellMat);
-      const cap = new THREE.Mesh(this.halfCapGeo, capMat);
+      const shell = new THREE.Mesh(this.halfGeos.orb.top, shellMat);
+      const cap = new THREE.Mesh(this.halfGeos.orb.cap, capMat);
       halfGroup.add(shell, cap);
       halfGroup.visible = false;
       this.group.add(halfGroup);
 
       this.halfPool.push({
         group: halfGroup,
+        shell,
+        cap,
         shellMat,
         capMat,
         velocity: new THREE.Vector3(),
@@ -504,7 +549,7 @@ export class ArcadeGame {
       mesh.visible = false;
       this.group.add(mesh);
 
-      const maxHp = kind === 'boss' ? 5 : 1;
+      const maxHp = kind === 'boss' ? BOSS_MAX_HP : 1;
       const radius =
         kind === 'boss' ? 0.95 : kind === 'crystal' || kind === 'ice' ? 0.45 : 0.41;
 
@@ -520,6 +565,10 @@ export class ArcadeGame {
         maxHp,
         lastHitMs: -10000,
         active: false,
+        bossPhase: 'rise',
+        bossHoverSec: 0,
+        bossClock: 0,
+        bossSeed: 0,
       });
     }
   }
@@ -565,6 +614,8 @@ export class ArcadeGame {
     this.pendingSamples = [];
     this.lastBladeNormX = null;
     this.lastBladeNormY = null;
+    this.lastBladeT = null;
+    this.bladeInsideBoss = false;
     this.pointerActive = false;
     this.popups = [];
     this.group.visible = true;
@@ -614,6 +665,8 @@ export class ArcadeGame {
     this.pointerActive = false;
     this.lastBladeNormX = null;
     this.lastBladeNormY = null;
+    this.lastBladeT = null;
+    this.bladeInsideBoss = false;
     this.pendingSamples.length = 0;
     this.strokeSliceCount = 0;
     this.tipGlowMesh.visible = false;
@@ -656,8 +709,12 @@ export class ArcadeGame {
         this.finishRound();
       }
 
-      // Lançar Alvo Gigante (Boss) uma vez por ronda nos últimos 12 segundos
-      if (!this.bossSpawnedThisRound && this.timeRemainingSec <= 12 && this.timeRemainingSec > 3) {
+      // Lançar Alvo Gigante (Boss) uma vez por ronda na reta final
+      if (
+        !this.bossSpawnedThisRound &&
+        this.timeRemainingSec <= BOSS_SPAWN_AT_SEC &&
+        this.timeRemainingSec > 6
+      ) {
         this.bossSpawnedThisRound = true;
         this.spawnBoss();
       }
@@ -683,13 +740,15 @@ export class ArcadeGame {
       const t = this.targetPool[i];
       if (!t.active) continue;
 
-      const targetDt = t.kind === 'boss' ? simDt * 0.62 : simDt;
-      const grav = t.kind === 'boss' ? GRAVITY * 0.42 : GRAVITY;
-      t.velocity.y += grav * targetDt;
-      t.mesh.position.addScaledVector(t.velocity, targetDt);
-      t.mesh.rotation.x += t.rotSpeed.x * targetDt;
-      t.mesh.rotation.y += t.rotSpeed.y * targetDt;
-      t.mesh.rotation.z += t.rotSpeed.z * targetDt;
+      if (t.kind === 'boss') {
+        this.updateBoss(t, simDt);
+      } else {
+        t.velocity.y += GRAVITY * simDt;
+        t.mesh.position.addScaledVector(t.velocity, simDt);
+        t.mesh.rotation.x += t.rotSpeed.x * simDt;
+        t.mesh.rotation.y += t.rotSpeed.y * simDt;
+        t.mesh.rotation.z += t.rotSpeed.z * simDt;
+      }
 
       if (t.mesh.position.y < -4.5) {
         t.active = false;
@@ -765,6 +824,62 @@ export class ArcadeGame {
     this.drawPopups(dt);
   }
 
+  /**
+   * Boss: sobe, paira num percurso em "8" que acelera à medida que perde vida,
+   * dá um salto a cada golpe e foge se não for destruído a tempo.
+   */
+  private updateBoss(t: PooledTarget, dt: number): void {
+    const pos = t.mesh.position;
+    const rage = 1 + (1 - t.hp / t.maxHp) * 1.3;
+
+    if (t.bossPhase === 'rise') {
+      t.velocity.y += GRAVITY * 0.42 * dt;
+      pos.addScaledVector(t.velocity, dt);
+      if (pos.y >= 0.4 || t.velocity.y <= 0.6) {
+        t.bossPhase = 'hover';
+        t.bossHoverSec = 0;
+      }
+    } else if (t.bossPhase === 'hover') {
+      t.bossHoverSec += dt;
+      t.bossClock += dt * rage;
+      const tx = Math.sin(t.bossClock * 1.1 + t.bossSeed) * 1.7;
+      const ty = 0.55 + Math.sin(t.bossClock * 1.9 + t.bossSeed * 2) * 0.55;
+      const follow = 1 - Math.exp(-4 * dt);
+      pos.x += (tx - pos.x) * follow;
+      pos.y += (ty - pos.y) * follow;
+
+      if (t.bossHoverSec >= BOSS_HOVER_SEC) {
+        t.bossPhase = 'escape';
+        t.velocity.set(0, 1.6, 0);
+        this.popups.push({
+          text: 'O BOSS FUGIU!',
+          x: 0.5,
+          y: 0.36,
+          color: '#f0abfc',
+          scale: 1.25,
+          life: 1.2,
+          maxLife: 1.2,
+        });
+      }
+    } else {
+      t.velocity.y += GRAVITY * 0.6 * dt;
+      pos.addScaledVector(t.velocity, dt);
+    }
+
+    t.mesh.rotation.x += t.rotSpeed.x * dt * rage;
+    t.mesh.rotation.y += t.rotSpeed.y * dt * rage;
+    t.mesh.rotation.z += t.rotSpeed.z * dt * rage;
+  }
+
+  private countActive(kind: TargetKind): number {
+    let n = 0;
+    for (let i = 0; i < this.targetPool.length; i++) {
+      const t = this.targetPool[i];
+      if (t.active && t.kind === kind) n++;
+    }
+    return n;
+  }
+
   private processSweptCollisions(nowMs: number): void {
     if (this.pendingSamples.length === 0) return;
 
@@ -781,6 +896,9 @@ export class ArcadeGame {
       const dx = bx - ax;
       const dy = by - ay;
       const cutAngle = Math.hypot(dx, dy) > 1e-4 ? Math.atan2(-dy, dx) : 0;
+      // Velocidade da lâmina neste segmento (alturas de ecrã por segundo)
+      const segDtSec = this.lastBladeT !== null ? Math.max(0.001, (curr.t - this.lastBladeT) / 1000) : 0;
+      const bladeSpeed = segDtSec > 0 ? Math.hypot(dx * aspect, dy) / segDtSec : 0;
 
       for (let i = 0; i < this.targetPool.length; i++) {
         const t = this.targetPool[i];
@@ -795,7 +913,10 @@ export class ArcadeGame {
         // Raio projetado real no ecrã (altura normalizada)
         const depth = Math.max(0.5, this.camera.position.z - t.mesh.position.z);
         const projectedRadius = (t.radius / (depth * halfFovTan)) * 0.5;
-        const hitRadius = Math.max(0.052, projectedRadius * 1.28);
+        const isBomb = t.kind === 'bomb';
+        const hitRadius = isBomb
+          ? Math.max(0.03, projectedRadius * BOMB_HIT_SCALE)
+          : Math.max(0.052, projectedRadius * 1.28);
 
         // Distância ponto-segmento corrigida pela proporção (aspect ratio)
         const abx = (bx - ax) * aspect;
@@ -808,7 +929,23 @@ export class ArcadeGame {
         const closestY = aby * projT;
         const dist = Math.hypot(apx - closestX, apy - closestY);
 
-        if (dist <= hitRadius) {
+        const touching = dist <= hitRadius;
+
+        // Boss: só conta golpe ao ENTRAR (cada corte é um movimento novo através dele)
+        if (t.kind === 'boss') {
+          if (touching && !this.bladeInsideBoss) {
+            this.handleHit(t, sx, sy, cutAngle, nowMs);
+          }
+          this.bladeInsideBoss = touching && t.active;
+          continue;
+        }
+
+        // Bombas: um dedo parado ou lento não as rebenta
+        if (touching && isBomb && bladeSpeed < BOMB_MIN_BLADE_SPEED) {
+          continue;
+        }
+
+        if (touching) {
           const isNormalSlice =
             t.kind === 'orb' || t.kind === 'crystal' || t.kind === 'gold';
           this.handleHit(t, sx, sy, cutAngle, nowMs);
@@ -820,6 +957,7 @@ export class ArcadeGame {
 
       this.lastBladeNormX = bx;
       this.lastBladeNormY = by;
+      this.lastBladeT = curr.t;
     }
 
     this.pendingSamples.length = 0;
@@ -954,6 +1092,10 @@ export class ArcadeGame {
   private spawnWave(): void {
     const progress = 1 - this.timeRemainingSec / ROUND_DURATION_SEC;
     const count = Math.random() < 0.35 + progress * 0.4 ? 2 : 1;
+    const bombsAllowed =
+      ROUND_DURATION_SEC - this.timeRemainingSec >= BOMB_GRACE_SEC &&
+      this.countActive('bomb') < MAX_ACTIVE_BOMBS;
+    let bombsThisWave = 0;
     for (let i = 0; i < count; i++) {
       const roll = Math.random();
       let kind: TargetKind = 'orb';
@@ -962,7 +1104,11 @@ export class ArcadeGame {
       } else if (roll < 0.14 && this.slowMoRemainingSec <= 0) {
         kind = 'ice';
       } else if (roll < 0.32) {
-        kind = 'bomb';
+        // No máximo 1 bomba por onda; fora disso vira um alvo normal
+        if (bombsAllowed && bombsThisWave === 0) {
+          kind = 'bomb';
+          bombsThisWave++;
+        }
       } else if (roll < 0.46) {
         kind = 'gold';
       } else if (roll < 0.74) {
@@ -978,6 +1124,11 @@ export class ArcadeGame {
       if (!t.active && t.kind === 'boss') {
         t.hp = t.maxHp;
         t.lastHitMs = -10000;
+        t.bossPhase = 'rise';
+        t.bossHoverSec = 0;
+        t.bossClock = 0;
+        t.bossSeed = Math.random() * Math.PI * 2;
+        this.bladeInsideBoss = false;
         t.mesh.position.set(0, -2.9, 0.25);
         t.mesh.rotation.set(0.2, 0, 0);
         t.mesh.scale.setScalar(1);
@@ -986,7 +1137,7 @@ export class ArcadeGame {
         t.active = true;
         t.mesh.visible = true;
         this.popups.push({
-          text: 'BOSS! CORTA 5×!',
+          text: `BOSS! CORTA ${t.maxHp}×!`,
           x: 0.5,
           y: 0.42,
           color: '#f0abfc',
@@ -1033,9 +1184,9 @@ export class ArcadeGame {
     cutAngle: number,
     nowMs: number,
   ): void {
-    // Alvo Gigante (Boss): precisa de 5 cortes rápidos antes de rebentar
+    // Alvo Gigante (Boss): precisa de BOSS_MAX_HP cortes distintos antes de rebentar
     if (target.kind === 'boss') {
-      if (nowMs - target.lastHitMs < 155) {
+      if (nowMs - target.lastHitMs < BOSS_HIT_COOLDOWN_MS) {
         return;
       }
       target.lastHitMs = nowMs;
@@ -1045,7 +1196,12 @@ export class ArcadeGame {
       this.spawnShards(origin, target.baseColor, 10);
 
       if (target.hp > 0) {
-        target.velocity.y = Math.max(target.velocity.y, 1.85);
+        if (target.bossPhase === 'hover') {
+          // Esquiva: salta para outro ponto do percurso
+          target.bossClock += 0.9 + Math.random() * 0.6;
+        } else {
+          target.velocity.y = Math.max(target.velocity.y, 1.85);
+        }
         this.hitStopRemainingSec = Math.max(this.hitStopRemainingSec, 0.03);
         this.screenShake = Math.max(this.screenShake, 0.32);
         this.popups.push({
@@ -1062,18 +1218,19 @@ export class ArcadeGame {
         return;
       }
 
-      // 5.º corte: Boss destruído!
+      // Último corte: Boss destruído!
       target.active = false;
       target.mesh.visible = false;
-      this.spawnSplitHalves(origin, cutAngle, target.baseColor, target.innerGlowColor);
+      this.bladeInsideBoss = false;
+      this.spawnSplitHalves('boss', origin, cutAngle, target.baseColor, target.innerGlowColor);
       this.spawnSlashFlash(origin, cutAngle + Math.PI * 0.5, 0xfde047);
       this.spawnShards(origin, 0xf0abfc, 28);
-      this.score += 1000;
+      this.score += BOSS_POINTS;
       this.slicedCount += 1;
       this.hitStopRemainingSec = Math.max(this.hitStopRemainingSec, 0.07);
       this.screenShake = 0.85;
       this.popups.push({
-        text: 'BOSS DESTRUÍDO! +1000',
+        text: `BOSS DESTRUÍDO! +${BOSS_POINTS}`,
         x: screenX,
         y: screenY,
         color: '#fde047',
@@ -1090,7 +1247,7 @@ export class ArcadeGame {
     target.mesh.visible = false;
 
     const origin = target.mesh.position;
-    this.spawnSplitHalves(origin, cutAngle, target.baseColor, target.innerGlowColor);
+    this.spawnSplitHalves(target.kind, origin, cutAngle, target.baseColor, target.innerGlowColor);
     this.spawnSlashFlash(origin, cutAngle, target.kind === 'bomb' ? 0xff4444 : target.innerGlowColor);
     this.spawnShards(origin, target.baseColor, target.kind === 'gold' ? 16 : 10);
 
@@ -1170,7 +1327,7 @@ export class ArcadeGame {
     const nextFever: FeverLevel = this.combo >= 6 ? 2 : this.combo >= 4 ? 1 : 0;
     this.setFeverLevel(nextFever);
 
-    const basePts = target.kind === 'gold' ? 250 : 100;
+    const basePts = POINTS_BY_KIND[target.kind] ?? 100;
     const points = basePts * this.combo;
     this.score += points;
 
@@ -1178,8 +1335,15 @@ export class ArcadeGame {
       text: this.combo > 1 ? `+${points} (×${this.combo})` : `+${points}`,
       x: screenX,
       y: screenY,
-      color: target.kind === 'gold' ? '#fde047' : this.combo >= 6 ? '#ff79c6' : '#3ee2a8',
-      scale: target.kind === 'gold' ? 1.2 : 1,
+      color:
+        target.kind === 'gold'
+          ? '#fde047'
+          : this.combo >= 6
+            ? '#ff79c6'
+            : target.kind === 'crystal'
+              ? '#7ef2ff'
+              : '#3ee2a8',
+      scale: target.kind === 'gold' ? 1.2 : target.kind === 'crystal' ? 1.08 : 1,
       life: 0.85,
       maxLife: 0.85,
     });
@@ -1195,6 +1359,7 @@ export class ArcadeGame {
   }
 
   private spawnSplitHalves(
+    kind: TargetKind,
     origin: THREE.Vector3,
     cutAngle: number,
     baseColor: number,
@@ -1202,12 +1367,16 @@ export class ArcadeGame {
   ): void {
     const perpX = -Math.sin(cutAngle);
     const perpY = Math.cos(cutAngle);
+    const geos = this.halfGeos[kind];
 
     for (const side of [1, -1] as const) {
       const half = this.acquireHalf();
       if (!half) return;
+      // Plano de corte local y = 0 alinhado com a direção da lâmina (rotação em Z)
+      half.shell.geometry = side === 1 ? geos.top : geos.bottom;
+      half.cap.geometry = geos.cap;
       half.group.position.copy(origin);
-      half.group.rotation.set(0, 0, cutAngle + (side === -1 ? Math.PI : 0));
+      half.group.rotation.set(0, 0, cutAngle);
       half.shellMat.color.setHex(baseColor);
       half.shellMat.emissive.setHex(baseColor);
       half.shellMat.opacity = 1;
@@ -1414,8 +1583,14 @@ export class ArcadeGame {
     this.heartGeo.dispose();
     this.bossGeo.dispose();
     this.bossRingGeo.dispose();
-    this.halfShellGeo.dispose();
-    this.halfCapGeo.dispose();
+    const disposedHalves = new Set<SplitHalves>();
+    for (const halves of Object.values(this.halfGeos)) {
+      if (disposedHalves.has(halves)) continue; // cristal e gelo partilham as mesmas metades
+      disposedHalves.add(halves);
+      halves.top.dispose();
+      halves.bottom.dispose();
+      halves.cap.dispose();
+    }
     this.flashGeo.dispose();
     this.shardGeo.dispose();
     this.scene.remove(this.group);

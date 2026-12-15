@@ -79,6 +79,8 @@ const challengeScoreEl = getElement<HTMLElement>('challenge-score');
 const challengeComboEl = getElement<HTMLElement>('challenge-combo');
 const challengeTimeEl = getElement<HTMLElement>('challenge-time');
 const challengeFillEl = getElement<HTMLDivElement>('challenge-fill');
+const challengeBestEl = getElement<HTMLElement>('challenge-best');
+const challengeFeedbackEl = getElement<HTMLSpanElement>('challenge-feedback');
 
 const btnToggleCamera = getElement<HTMLButtonElement>('btn-toggle-camera');
 const btnToggleCameraText = getElement<HTMLSpanElement>('btn-toggle-camera-text');
@@ -254,12 +256,29 @@ window.addEventListener(
   { passive: true },
 );
 
-// Estado do Modo Desafio
+// Estado do Modo Desafio: rodar o objeto até o marcador luminoso entrar na mira e mantê-lo lá
+const CHALLENGE_DURATION_SEC = 45;
+const CHALLENGE_LOCK_ANGLE_RAD = 0.2; // ~11°: tolerância para "trancar" na mira
+const CHALLENGE_LOCK_MS = 600; // tempo a manter dentro da mira
+const CHALLENGE_FAST_SEC = 6; // acertar mais depressa que isto dá bónus e mantém o combo
+const CHALLENGE_TIME_BONUS_SEC = 2; // cada acerto devolve tempo
+const CHALLENGE_BEST_STORAGE_KEY = 'montra3d_challenge_best_v1';
 let challengeActive = false;
 let challengeScore = 0;
 let challengeCombo = 1;
-let challengeRemainingSec = 45;
-let challengeLastMatchAt = 0;
+let challengeHits = 0;
+let challengeRemainingSec = CHALLENGE_DURATION_SEC;
+let challengeLockMs = 0;
+let challengeTargetStartMs = 0;
+let challengeBest = 0;
+try {
+  challengeBest = Math.max(
+    0,
+    Number.parseInt(window.localStorage.getItem(CHALLENGE_BEST_STORAGE_KEY) ?? '0', 10) || 0,
+  );
+} catch {
+  // localStorage bloqueado: recorde só nesta sessão
+}
 
 // Timeout por má educação (gesto do dedo do meio)
 const RUDE_HOLD_MS = 450; // tempo a manter o gesto para disparar (evita falsos positivos)
@@ -517,29 +536,113 @@ function selectObject(index: number, exitSign?: 1 | -1): void {
   sound.playSwitch(meta.index);
 }
 
-function spawnNextChallengeTarget(): void {
-  const rotX = (Math.random() - 0.5) * 1.8;
-  const rotY = Math.random() * Math.PI * 2;
-  showcase.setChallengeTarget(rotX, rotY);
+function spawnNextChallengeTarget(nowMs: number): void {
+  showcase.spawnChallengeTarget();
+  challengeLockMs = 0;
+  challengeTargetStartMs = nowMs;
+}
+
+let challengeFeedbackTimer: number | null = null;
+function showChallengeFeedback(text: string): void {
+  challengeFeedbackEl.textContent = text;
+  challengeFeedbackEl.classList.remove('is-show');
+  void challengeFeedbackEl.offsetWidth; // reiniciar animação
+  challengeFeedbackEl.classList.add('is-show');
+  if (challengeFeedbackTimer !== null) window.clearTimeout(challengeFeedbackTimer);
+  challengeFeedbackTimer = window.setTimeout(() => {
+    challengeFeedbackEl.classList.remove('is-show');
+    challengeFeedbackTimer = null;
+  }, 1100);
+}
+
+function setChallengeUIVisible(active: boolean): void {
+  btnChallenge.classList.toggle('is-on', active);
+  challengeHud.classList.toggle('hidden', !active);
+  challengeHud.classList.remove('is-locking');
 }
 
 function toggleChallengeMode(): void {
   challengeActive = !challengeActive;
-  btnChallenge.classList.toggle('is-on', challengeActive);
-  challengeHud.classList.toggle('hidden', !challengeActive);
+  setChallengeUIVisible(challengeActive);
   sound.playClick();
 
   if (challengeActive) {
     challengeScore = 0;
     challengeCombo = 1;
-    challengeRemainingSec = 45;
+    challengeHits = 0;
+    challengeRemainingSec = CHALLENGE_DURATION_SEC;
     challengeScoreEl.textContent = '0';
     challengeComboEl.textContent = '×1';
-    challengeTimeEl.textContent = '45s';
-    spawnNextChallengeTarget();
-    showToast('Modo Desafio: rode o objeto até alinhar com o anel verde!');
+    challengeTimeEl.textContent = `${CHALLENGE_DURATION_SEC}s`;
+    challengeBestEl.textContent = String(challengeBest);
+    challengeFillEl.style.width = '0%';
+    spawnNextChallengeTarget(performance.now());
+    showToast('Modo Desafio: rode o objeto até o ponto luminoso entrar na mira verde e mantenha-o lá!');
   } else {
     showcase.clearChallengeTarget();
+  }
+}
+
+function finishChallenge(): void {
+  challengeActive = false;
+  setChallengeUIVisible(false);
+  showcase.clearChallengeTarget();
+  sound.playGameOver();
+
+  const isRecord = challengeScore > challengeBest;
+  if (isRecord) {
+    challengeBest = challengeScore;
+    try {
+      window.localStorage.setItem(CHALLENGE_BEST_STORAGE_KEY, String(challengeBest));
+    } catch {
+      // Ignorar
+    }
+  }
+  const alvos = challengeHits === 1 ? 'alvo' : 'alvos';
+  showToast(
+    isRecord && challengeScore > 0
+      ? `Novo recorde! ${challengeScore} pts · ${challengeHits} ${alvos}`
+      : `Tempo esgotado! ${challengeScore} pts · ${challengeHits} ${alvos} · Recorde: ${challengeBest}`,
+  );
+}
+
+/** Lógica por frame do Modo Desafio. */
+function updateChallenge(dtSeconds: number, nowMs: number): void {
+  const dt = Math.min(dtSeconds, 0.1);
+  challengeRemainingSec = Math.max(0, challengeRemainingSec - dt);
+  challengeTimeEl.textContent = `${Math.ceil(challengeRemainingSec)}s`;
+  challengeFillEl.style.width = `${Math.round(showcase.getAlignmentProgress() * 100)}%`;
+
+  // "Trancar" na mira: tem de ficar dentro da tolerância durante CHALLENGE_LOCK_MS
+  const aligned = showcase.getAlignmentAngle() < CHALLENGE_LOCK_ANGLE_RAD;
+  challengeLockMs = aligned
+    ? challengeLockMs + dt * 1000
+    : Math.max(0, challengeLockMs - dt * 2000);
+  showcase.setChallengeLockProgress(challengeLockMs / CHALLENGE_LOCK_MS);
+  challengeHud.classList.toggle('is-locking', aligned);
+
+  if (challengeLockMs >= CHALLENGE_LOCK_MS) {
+    const secs = (nowMs - challengeTargetStartMs) / 1000;
+    const fast = secs <= CHALLENGE_FAST_SEC;
+    const speedBonus = Math.round(Math.max(0, CHALLENGE_FAST_SEC - secs) * 25);
+    const points = (100 + speedBonus) * challengeCombo;
+    challengeScore += points;
+    challengeHits += 1;
+    challengeCombo = fast ? Math.min(8, challengeCombo + 1) : 1;
+    challengeRemainingSec += CHALLENGE_TIME_BONUS_SEC;
+
+    challengeScoreEl.textContent = String(challengeScore);
+    challengeComboEl.textContent = `×${challengeCombo}`;
+    showChallengeFeedback(
+      `+${points}${fast ? ' · rápido!' : ''} · +${CHALLENGE_TIME_BONUS_SEC}s`,
+    );
+    sound.playMatchSuccess();
+    showcase.pulseChallengeSuccess();
+    spawnNextChallengeTarget(nowMs);
+  }
+
+  if (challengeRemainingSec <= 0) {
+    finishChallenge();
   }
 }
 
@@ -998,29 +1101,7 @@ function tick(nowMs: number): void {
   }
 
   if (challengeActive && !rudeActive) {
-    challengeRemainingSec = Math.max(0, challengeRemainingSec - dtSeconds);
-    challengeTimeEl.textContent = `${Math.ceil(challengeRemainingSec)}s`;
-
-    const progress = showcase.getAlignmentProgress();
-    challengeFillEl.style.width = `${Math.round(progress * 100)}%`;
-
-    if (progress >= 0.88 && nowMs - challengeLastMatchAt > 750) {
-      challengeLastMatchAt = nowMs;
-      challengeScore += 100 * challengeCombo;
-      challengeCombo = Math.min(8, challengeCombo + 1);
-      challengeScoreEl.textContent = String(challengeScore);
-      challengeComboEl.textContent = `×${challengeCombo}`;
-      sound.playMatchSuccess();
-      spawnNextChallengeTarget();
-    }
-
-    if (challengeRemainingSec <= 0) {
-      challengeActive = false;
-      btnChallenge.classList.remove('is-on');
-      challengeHud.classList.add('hidden');
-      showcase.clearChallengeTarget();
-      showToast(`Tempo esgotado! Pontuação final: ${challengeScore} pts`);
-    }
+    updateChallenge(dtSeconds, nowMs);
   }
 
   if (arcade.isActive && !rudeActive) {
